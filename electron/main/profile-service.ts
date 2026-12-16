@@ -3,15 +3,27 @@ import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
+  AccountIdentitySummary,
   ConfigBackupItem,
   CreateProfileInput,
+  EngineType,
   ProfileConversationStats,
   ProfileRecord,
+  ProfileSyncInspection,
   ProviderModelsResult,
   ProviderTestResult,
   SyncResourcesInput,
+  SyncResourcesResult,
+  SyncSourceCandidate,
   UpdateProfileInput
 } from "../../src/shared/types.js";
+import {
+  assertDirectoryMatchesEngine,
+  compareAccountIdentities,
+  detectDefaultEngineAccountIdentity,
+  detectProfileAccountIdentity,
+  formatAccountBrief
+} from "./account-identity.js";
 import {
   buildAntigravityLaunchSpec,
   clearAntigravityCredentialScope,
@@ -36,6 +48,7 @@ import {
 } from "./antigravity-hans.js";
 import {
   buildCodexLaunchSpec,
+  countCodexSessions,
   inheritDefaultCodexResources,
   listCodexConfigBackups,
   restoreCodexConfigBackup,
@@ -134,8 +147,9 @@ export async function createProfile(
           await inheritAntigravityConfigAndSkills(profile, getDefaultGeminiDir());
         }
         if (input.syncHistory?.enabled) {
-          const sourceGemini = await resolveAntigravitySourceGeminiDir(input, profile);
-          await syncAntigravityConversations(profile, sourceGemini, "merge");
+          const source = await resolveAntigravitySource(input, profile);
+          await assertDirectoryMatchesEngine(source.geminiDir, "antigravity");
+          await syncAntigravityConversations(profile, source.geminiDir, "merge");
         }
         await writeAntigravityProfileConfig(profile);
       }
@@ -144,8 +158,13 @@ export async function createProfile(
         await inheritDefaultCodexResources(profile, getDefaultCodexHome());
       }
       if (input.syncHistory?.enabled) {
-        const sourceCodex = await resolveCodexSourceHome(input, profile);
-        await syncCodexSessionHistory(profile, sourceCodex);
+        const source = await resolveCodexSource(input, profile);
+        await assertDirectoryMatchesEngine(source.codexHome, "codex");
+        await syncCodexSessionHistory(profile, source.codexHome, {
+          mode: "merge",
+          targetAccountId: source.account.accountId,
+          allowCrossAccount: false
+        });
       }
       if (needsKey && input.provider.apiKey?.trim()) {
         await writeCodexAuth(profile, input.provider.apiKey.trim());
@@ -165,32 +184,73 @@ export async function createProfile(
   }
 }
 
-async function resolveAntigravitySourceGeminiDir(
+async function resolveAntigravitySource(
   input: CreateProfileInput,
   target: ProfileRecord
-): Promise<string> {
+): Promise<{ geminiDir: string; account: AccountIdentitySummary }> {
   const firstSource = input.syncHistory?.sources?.[0];
-  if (firstSource?.type === "profile" && firstSource.profileId) {
-    const srcProfile = await findProfile(firstSource.profileId);
-    if (srcProfile && srcProfile.engine === "antigravity" && srcProfile.id !== target.id) {
-      return getProfileGeminiDir(srcProfile);
+  if (firstSource?.type === "profile") {
+    const sourceId = firstSource.profileId?.trim();
+    if (!sourceId) {
+      throw new Error("指定的历史同步来源配置 ID 不能为空。");
     }
+    const srcProfile = await findProfile(sourceId);
+    if (!srcProfile || srcProfile.status === "deleted") {
+      throw new Error(`未找到可用的历史同步来源配置：${sourceId}`);
+    }
+    if (srcProfile.engine !== "antigravity") {
+      throw new Error(
+        `引擎不匹配：配置「${srcProfile.name}」属于 Codex，不能同步到 Antigravity 配置。`
+      );
+    }
+    if (srcProfile.id === target.id) {
+      throw new Error("不能将配置的历史对话同步到自身。");
+    }
+    return {
+      geminiDir: getProfileGeminiDir(srcProfile),
+      account: await detectProfileAccountIdentity(srcProfile)
+    };
   }
-  return getDefaultGeminiDir();
+  return {
+    geminiDir: getDefaultGeminiDir(),
+    account: await detectDefaultEngineAccountIdentity(
+      "antigravity",
+      target.antigravityVariant ?? "antigravity_app"
+    )
+  };
 }
 
-async function resolveCodexSourceHome(
+async function resolveCodexSource(
   input: CreateProfileInput,
   target: ProfileRecord
-): Promise<string> {
+): Promise<{ codexHome: string; account: AccountIdentitySummary }> {
   const firstSource = input.syncHistory?.sources?.[0];
-  if (firstSource?.type === "profile" && firstSource.profileId) {
-    const srcProfile = await findProfile(firstSource.profileId);
-    if (srcProfile && srcProfile.engine === "codex" && srcProfile.id !== target.id) {
-      return srcProfile.paths.profileHome;
+  if (firstSource?.type === "profile") {
+    const sourceId = firstSource.profileId?.trim();
+    if (!sourceId) {
+      throw new Error("指定的历史同步来源配置 ID 不能为空。");
     }
+    const srcProfile = await findProfile(sourceId);
+    if (!srcProfile || srcProfile.status === "deleted") {
+      throw new Error(`未找到可用的历史同步来源配置：${sourceId}`);
+    }
+    if (srcProfile.engine !== "codex") {
+      throw new Error(
+        `引擎不匹配：配置「${srcProfile.name}」属于 Antigravity，不能同步到 Codex 配置。`
+      );
+    }
+    if (srcProfile.id === target.id) {
+      throw new Error("不能将配置的历史对话同步到自身。");
+    }
+    return {
+      codexHome: srcProfile.paths.profileHome,
+      account: await detectProfileAccountIdentity(srcProfile)
+    };
   }
-  return getDefaultCodexHome();
+  return {
+    codexHome: getDefaultCodexHome(),
+    account: await detectDefaultEngineAccountIdentity("codex")
+  };
 }
 
 async function removeStaleLauncherIfMoved(
@@ -236,7 +296,47 @@ export async function rebuildProfileLauncher(
 export async function updateProfile(
   input: UpdateProfileInput
 ): Promise<{ profile: ProfileRecord; launcherPath: string }> {
-  const previousLauncherPath = (await findProfile(input.profileId))?.paths.launcherPath;
+  const existingProfile = await findProfile(input.profileId);
+  const previousLauncherPath = existingProfile?.paths.launcherPath;
+
+  if (existingProfile && input.autoSyncConversationsFrom !== undefined) {
+    const trimmedAutoSync = input.autoSyncConversationsFrom.trim();
+    const nextUseDefaultHome =
+      existingProfile.engine === "antigravity" && input.useDefaultHome !== undefined
+        ? Boolean(input.useDefaultHome)
+        : Boolean(existingProfile.useDefaultHome);
+    if (trimmedAutoSync && !nextUseDefaultHome) {
+      let sourceAccount: AccountIdentitySummary;
+      if (trimmedAutoSync === "default") {
+        sourceAccount = await detectDefaultEngineAccountIdentity(
+          existingProfile.engine,
+          existingProfile.antigravityVariant ?? "antigravity_app"
+        );
+      } else {
+        const srcProfile = await findProfile(trimmedAutoSync);
+        if (!srcProfile || srcProfile.status === "deleted") {
+          throw new Error(`自动同步来源配置不存在或已移除：${trimmedAutoSync}`);
+        }
+        if (srcProfile.engine !== existingProfile.engine) {
+          throw new Error(
+            `无法设置跨软件自动同步：来源「${srcProfile.name}」与目标「${existingProfile.name}」不属于同一客户端引擎。`
+          );
+        }
+        if (srcProfile.id === existingProfile.id) {
+          throw new Error("自动同步来源不能设为配置自身。");
+        }
+        sourceAccount = await detectProfileAccountIdentity(srcProfile);
+      }
+      const targetAccount = await detectProfileAccountIdentity(existingProfile);
+      const match = compareAccountIdentities(sourceAccount, targetAccount);
+      if (!match.syncAllowedByDefault) {
+        throw new Error(
+          `已阻止设置跨账号自动同步：${match.reason ?? "来源与目标账号不匹配"}。请仅在同账号配置之间启用自动同步。`
+        );
+      }
+    }
+  }
+
   const profile = await updateProfileRecord(input);
 
   if (requiresSecretApiKey(profile) && input.provider.apiKey?.trim()) {
@@ -321,19 +421,50 @@ export async function openProfile(
       if (!profile.useDefaultHome && profile.autoSyncConversationsFrom && !runningPrimary) {
         try {
           await stopOrphanProfileHelpers(profile).catch(() => undefined);
-          let sourceGemini = getDefaultGeminiDir();
-          if (profile.autoSyncConversationsFrom !== "default") {
+          let sourceGemini: string | null = null;
+          let sourceAccount: AccountIdentitySummary | null = null;
+          if (profile.autoSyncConversationsFrom === "default") {
+            sourceGemini = getDefaultGeminiDir();
+            sourceAccount = await detectDefaultEngineAccountIdentity(
+              "antigravity",
+              profile.antigravityVariant ?? "antigravity_app"
+            );
+          } else {
             const srcProfile = await findProfile(profile.autoSyncConversationsFrom);
-            if (srcProfile && srcProfile.engine === "antigravity" && srcProfile.id !== profile.id) {
+            if (
+              !srcProfile ||
+              srcProfile.status === "deleted" ||
+              srcProfile.engine !== "antigravity" ||
+              srcProfile.id === profile.id
+            ) {
+              await log("skipped auto-sync: invalid or cross-engine source profile", {
+                from: profile.autoSyncConversationsFrom
+              });
+            } else {
               sourceGemini = getProfileGeminiDir(srcProfile);
+              sourceAccount = await detectProfileAccountIdentity(srcProfile);
             }
           }
-          const syncRes = await syncAntigravityConversations(profile, sourceGemini, "merge");
-          await log("auto-synced Antigravity conversations before launch", {
-            from: profile.autoSyncConversationsFrom,
-            syncedConversations: syncRes.syncedConversations,
-            copiedItems: syncRes.copiedItems
-          });
+
+          if (sourceGemini && sourceAccount) {
+            const targetAccount = await detectProfileAccountIdentity(profile);
+            const match = compareAccountIdentities(sourceAccount, targetAccount);
+            if (!match.syncAllowedByDefault) {
+              await log("skipped auto-sync: account isolation guard blocked mismatch", {
+                from: profile.autoSyncConversationsFrom,
+                sourceAccount: formatAccountBrief(sourceAccount),
+                targetAccount: formatAccountBrief(targetAccount),
+                status: match.status
+              });
+            } else {
+              const syncRes = await syncAntigravityConversations(profile, sourceGemini, "merge");
+              await log("auto-synced Antigravity conversations before launch", {
+                from: profile.autoSyncConversationsFrom,
+                syncedConversations: syncRes.syncedConversations,
+                copiedItems: syncRes.copiedItems
+              });
+            }
+          }
         } catch (syncErr) {
           await log("auto-sync conversations warning (continuing launch)", {
             error: syncErr instanceof Error ? syncErr.message : String(syncErr)
@@ -642,10 +773,27 @@ export async function stopProfile(profileId: string): Promise<{ stoppedPids: num
 
 export async function syncProfileResources(
   input: SyncResourcesInput
-): Promise<{ copiedItems: string[]; syncedConversations?: number }> {
+): Promise<SyncResourcesResult> {
   const profile = await mustFindProfile(input.profileId);
   const copiedItems: string[] = [];
   let syncedConversations: number | undefined;
+  let skippedForeignConversations: number | undefined;
+
+  const targetAccount = await detectProfileAccountIdentity(profile);
+  let sourceAccount: AccountIdentitySummary;
+  let sourceLabel = "";
+
+  if (input.syncConversations) {
+    const runningTarget = await findRunningProfilePrimaryProcess(profile);
+    if (runningTarget) {
+      throw new Error(
+        `目标窗口「${profile.name}」正在运行中 (PID ${runningTarget.pid})，请先点击「停止实例」关闭该窗口后再同步聊天记录，避免数据库锁定或数据错乱。`
+      );
+    }
+    if (profile.engine === "antigravity") {
+      await stopOrphanProfileHelpers(profile).catch(() => undefined);
+    }
+  }
 
   if (profile.engine === "antigravity") {
     if (profile.useDefaultHome && input.sourceType === "default") {
@@ -654,23 +802,51 @@ export async function syncProfileResources(
       );
     }
 
-    let sourceGemini = getDefaultGeminiDir();
-    if (input.sourceType === "profile" && input.sourceProfileId) {
-      const src = await mustFindProfile(input.sourceProfileId);
-      if (src.engine !== "antigravity") {
-        throw new Error("只能从同为 Antigravity 引擎的配置同步数据。");
+    let sourceGemini: string;
+    if (input.sourceType === "profile") {
+      const sourceProfileId = input.sourceProfileId?.trim();
+      if (!sourceProfileId) {
+        throw new Error("请先选择一个同为 Antigravity 引擎的来源配置。");
       }
-      sourceGemini = getProfileGeminiDir(src);
-    }
-
-    if (input.syncConversations) {
-      const runningTarget = await findRunningProfilePrimaryProcess(profile);
-      if (runningTarget) {
+      const src = await mustFindProfile(sourceProfileId);
+      if (src.id === profile.id) {
+        throw new Error("不能将配置同步到自身。");
+      }
+      if (src.engine !== "antigravity") {
         throw new Error(
-          `目标窗口「${profile.name}」正在运行中 (PID ${runningTarget.pid})，请先关闭该窗口后再同步聊天记录，避免 SQLite 数据库锁定冲突。`
+          `已阻止跨软件同步：来源「${src.name}」属于 Codex，目标「${profile.name}」属于 Antigravity。`
         );
       }
-      await stopOrphanProfileHelpers(profile).catch(() => undefined);
+      sourceGemini = getProfileGeminiDir(src);
+      sourceAccount = await detectProfileAccountIdentity(src);
+      sourceLabel = src.name;
+    } else {
+      sourceGemini = getDefaultGeminiDir();
+      sourceAccount = await detectDefaultEngineAccountIdentity(
+        "antigravity",
+        profile.antigravityVariant ?? "antigravity_app"
+      );
+      sourceLabel = "本机默认 Antigravity (~/.gemini)";
+    }
+
+    const targetGemini = getProfileGeminiDir(profile);
+    if (path.resolve(sourceGemini).toLowerCase() === path.resolve(targetGemini).toLowerCase()) {
+      throw new Error("来源目录与目标目录相同，无需重复同步。");
+    }
+    await assertDirectoryMatchesEngine(sourceGemini, "antigravity");
+
+    if (input.syncConversations) {
+      const match = compareAccountIdentities(sourceAccount, targetAccount);
+      if (!match.syncAllowedByDefault && !input.allowCrossAccount) {
+        if (match.status === "mismatch") {
+          throw new Error(
+            `已阻止跨账号同步聊天记录：来源「${sourceLabel}」登录账号为 ${formatAccountBrief(sourceAccount)}，目标「${profile.name}」登录账号为 ${formatAccountBrief(targetAccount)}。如确需合并不同账号记录，请先勾选“强制允许跨账号同步”后再试。`
+          );
+        }
+        throw new Error(
+          `已阻止同步聊天记录：来源「${sourceLabel}」未能识别到登录账号，而目标「${profile.name}」已登录 ${formatAccountBrief(targetAccount)}。为防止混入未知账号的记录已默认拦截；如确认无误请勾选强制确认后再试。`
+        );
+      }
     }
 
     if (input.syncConfigAndSkills) {
@@ -686,42 +862,242 @@ export async function syncProfileResources(
       syncedConversations = convRes.syncedConversations;
     }
   } else {
-    let sourceCodex = getDefaultCodexHome();
-    if (input.sourceType === "profile" && input.sourceProfileId) {
-      const src = await mustFindProfile(input.sourceProfileId);
+    let sourceCodex: string;
+    if (input.sourceType === "profile") {
+      const sourceProfileId = input.sourceProfileId?.trim();
+      if (!sourceProfileId) {
+        throw new Error("请先选择一个同为 Codex 引擎的来源配置。");
+      }
+      const src = await mustFindProfile(sourceProfileId);
+      if (src.id === profile.id) {
+        throw new Error("不能将配置同步到自身。");
+      }
       if (src.engine !== "codex") {
-        throw new Error("只能从同为 Codex 引擎的配置同步数据。");
+        throw new Error(
+          `已阻止跨软件同步：来源「${src.name}」属于 Antigravity，目标「${profile.name}」属于 Codex。`
+        );
       }
       sourceCodex = src.paths.profileHome;
+      sourceAccount = await detectProfileAccountIdentity(src);
+      sourceLabel = src.name;
+    } else {
+      sourceCodex = getDefaultCodexHome();
+      sourceAccount = await detectDefaultEngineAccountIdentity("codex");
+      sourceLabel = "本机默认 Codex (~/.codex)";
     }
+
+    if (
+      path.resolve(sourceCodex).toLowerCase() ===
+      path.resolve(profile.paths.profileHome).toLowerCase()
+    ) {
+      throw new Error("来源目录与目标目录相同，无需重复同步。");
+    }
+    await assertDirectoryMatchesEngine(sourceCodex, "codex");
+
+    if (input.syncConversations) {
+      const match = compareAccountIdentities(sourceAccount, targetAccount);
+      if (!match.syncAllowedByDefault && !input.allowCrossAccount) {
+        if (match.status === "mismatch") {
+          throw new Error(
+            `已阻止跨账号同步聊天记录：来源「${sourceLabel}」登录账号为 ${formatAccountBrief(sourceAccount)}，目标「${profile.name}」登录账号为 ${formatAccountBrief(targetAccount)}。如确需合并不同账号记录，请先勾选“强制允许跨账号同步”后再试。`
+          );
+        }
+        throw new Error(
+          `已阻止同步聊天记录：来源「${sourceLabel}」未能识别到登录账号，而目标「${profile.name}」已登录 ${formatAccountBrief(targetAccount)}。为防止混入未知账号的记录已默认拦截；如确认无误请勾选强制确认后再试。`
+        );
+      }
+    }
+
     if (input.syncConfigAndSkills) {
       copiedItems.push(...(await inheritDefaultCodexResources(profile, sourceCodex)));
     }
     if (input.syncConversations) {
-      copiedItems.push(...(await syncCodexSessionHistory(profile, sourceCodex)));
+      const effectiveAccountFilter = targetAccount.accountId ?? sourceAccount.accountId;
+      const convRes = await syncCodexSessionHistory(profile, sourceCodex, {
+        mode: input.syncMode ?? "merge",
+        targetAccountId: effectiveAccountFilter,
+        allowCrossAccount: Boolean(input.allowCrossAccount)
+      });
+      copiedItems.push(...convRes.copiedItems);
+      syncedConversations = convRes.syncedConversations;
+      skippedForeignConversations = convRes.skippedForeignConversations;
     }
   }
 
-  return { copiedItems, syncedConversations };
+  return {
+    copiedItems,
+    syncedConversations,
+    skippedForeignConversations,
+    sourceAccount,
+    targetAccount
+  };
 }
 
-async function countCodexSessions(codexHome: string): Promise<number> {
-  const sessionsDir = path.join(codexHome, "sessions");
-  if (!(await pathExists(sessionsDir))) return 0;
-  let count = 0;
-  async function walk(dir: string): Promise<void> {
-    const entries = await fs.readdir(dir, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.isDirectory()) {
-        await walk(full);
-      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
-        count += 1;
-      }
-    }
+function matchRank(status: SyncSourceCandidate["accountMatch"]): number {
+  switch (status) {
+    case "same":
+      return 0;
+    case "target_unassigned":
+      return 1;
+    case "unknown":
+      return 2;
+    case "source_unassigned":
+      return 3;
+    case "mismatch":
+      return 4;
   }
-  await walk(sessionsDir);
-  return count;
+}
+
+export async function getProfileSyncInspection(
+  profileId: string
+): Promise<ProfileSyncInspection> {
+  const profile = await mustFindProfile(profileId);
+  const allActive = await listProfiles(false);
+  const targetAccount = await detectProfileAccountIdentity(profile);
+  const subDirName =
+    profile.engine === "antigravity" ? getProfileAntigravityDataSubdirName(profile) : undefined;
+  const targetConversationCount =
+    profile.engine === "antigravity"
+      ? await countAntigravityConversations(getProfileGeminiDir(profile), subDirName)
+      : await countCodexSessions(profile.paths.profileHome);
+
+  const candidates: SyncSourceCandidate[] = [];
+
+  if (!(profile.engine === "antigravity" && profile.useDefaultHome)) {
+    const defaultDir =
+      profile.engine === "antigravity" ? getDefaultGeminiDir() : getDefaultCodexHome();
+    const [defaultAccount, defaultCount] = await Promise.all([
+      detectDefaultEngineAccountIdentity(
+        profile.engine,
+        profile.antigravityVariant ?? "antigravity_app"
+      ),
+      profile.engine === "antigravity"
+        ? countAntigravityConversations(defaultDir, subDirName)
+        : countCodexSessions(defaultDir)
+    ]);
+    const match = compareAccountIdentities(defaultAccount, targetAccount);
+    candidates.push({
+      id: "default",
+      sourceType: "default",
+      engine: profile.engine,
+      ...(profile.antigravityVariant ? { antigravityVariant: profile.antigravityVariant } : {}),
+      name:
+        profile.engine === "antigravity"
+          ? "本机默认 Antigravity 主窗口 (~/.gemini)"
+          : "本机默认 Codex (~/.codex)",
+      dataDir: defaultDir,
+      conversationCount: defaultCount,
+      account: defaultAccount,
+      accountMatch: match.status,
+      syncAllowedByDefault: match.syncAllowedByDefault,
+      reason: match.reason
+    });
+  }
+
+  const sameEnginePeers = allActive.filter(
+    (p) => p.engine === profile.engine && p.id !== profile.id && p.status === "active"
+  );
+
+  for (const peer of sameEnginePeers) {
+    const peerDir =
+      peer.engine === "antigravity" ? getProfileGeminiDir(peer) : peer.paths.profileHome;
+    const [peerAccount, peerCount] = await Promise.all([
+      detectProfileAccountIdentity(peer),
+      peer.engine === "antigravity"
+        ? countAntigravityConversations(peerDir, getProfileAntigravityDataSubdirName(peer))
+        : countCodexSessions(peerDir)
+    ]);
+    const match = compareAccountIdentities(peerAccount, targetAccount);
+    candidates.push({
+      id: peer.id,
+      sourceType: "profile",
+      sourceProfileId: peer.id,
+      engine: peer.engine,
+      ...(peer.antigravityVariant ? { antigravityVariant: peer.antigravityVariant } : {}),
+      name: `${peer.name} (${peer.id})`,
+      dataDir: peerDir,
+      conversationCount: peerCount,
+      account: peerAccount,
+      accountMatch: match.status,
+      syncAllowedByDefault: match.syncAllowedByDefault,
+      reason: match.reason
+    });
+  }
+
+  candidates.sort((a, b) => matchRank(a.accountMatch) - matchRank(b.accountMatch));
+
+  return {
+    profileId: profile.id,
+    engine: profile.engine,
+    targetAccount,
+    targetConversationCount,
+    sources: candidates
+  };
+}
+
+export async function listEngineSyncSources(engine: EngineType): Promise<SyncSourceCandidate[]> {
+  const allActive = await listProfiles(false);
+  const blankTarget: AccountIdentitySummary = {
+    engine,
+    authKind: "unknown",
+    accountId: null,
+    email: null,
+    displayName: null,
+    label: null
+  };
+
+  const candidates: SyncSourceCandidate[] = [];
+  const defaultDir = engine === "antigravity" ? getDefaultGeminiDir() : getDefaultCodexHome();
+  const [defaultAccount, defaultCount] = await Promise.all([
+    detectDefaultEngineAccountIdentity(engine, "antigravity_app"),
+    engine === "antigravity"
+      ? countAntigravityConversations(defaultDir, "antigravity")
+      : countCodexSessions(defaultDir)
+  ]);
+  const defaultMatch = compareAccountIdentities(defaultAccount, blankTarget);
+  candidates.push({
+    id: "default",
+    sourceType: "default",
+    engine,
+    name:
+      engine === "antigravity"
+        ? "本机默认 Antigravity 主窗口 (~/.gemini)"
+        : "本机默认 Codex (~/.codex)",
+    dataDir: defaultDir,
+    conversationCount: defaultCount,
+    account: defaultAccount,
+    accountMatch: defaultMatch.status,
+    syncAllowedByDefault: true,
+    reason: defaultMatch.reason
+  });
+
+  for (const peer of allActive.filter((p) => p.engine === engine && p.status === "active")) {
+    const peerDir =
+      peer.engine === "antigravity" ? getProfileGeminiDir(peer) : peer.paths.profileHome;
+    const [peerAccount, peerCount] = await Promise.all([
+      detectProfileAccountIdentity(peer),
+      peer.engine === "antigravity"
+        ? countAntigravityConversations(peerDir, getProfileAntigravityDataSubdirName(peer))
+        : countCodexSessions(peerDir)
+    ]);
+    const match = compareAccountIdentities(peerAccount, blankTarget);
+    candidates.push({
+      id: peer.id,
+      sourceType: "profile",
+      sourceProfileId: peer.id,
+      engine: peer.engine,
+      ...(peer.antigravityVariant ? { antigravityVariant: peer.antigravityVariant } : {}),
+      name: `${peer.name} (${peer.id})`,
+      dataDir: peerDir,
+      conversationCount: peerCount,
+      account: peerAccount,
+      accountMatch: match.status,
+      syncAllowedByDefault: true,
+      reason: match.reason
+    });
+  }
+
+  return candidates;
 }
 
 export async function getProfileStats(profileId: string): Promise<ProfileConversationStats> {

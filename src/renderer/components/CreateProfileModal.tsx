@@ -21,7 +21,8 @@ import type {
   ProfileAuthMode,
   ProfileRecord,
   ProviderTestResult,
-  ReasoningEffort
+  ReasoningEffort,
+  SyncSourceCandidate
 } from "@shared/types";
 import {
   getEnginePrefix,
@@ -65,6 +66,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
   const [useDefaultHome, setUseDefaultHome] = useState<boolean>(false);
   const [syncHistoryEnabled, setSyncHistoryEnabled] = useState<boolean>(false);
   const [syncSourceProfileId, setSyncSourceProfileId] = useState<string>("default");
+  const [engineSyncSources, setEngineSyncSources] = useState<SyncSourceCandidate[]>([]);
 
   const [authMode, setAuthMode] = useState<ProfileAuthMode>(
     initialEngine === "antigravity" ? "google_account" : "chatgpt_account"
@@ -108,9 +110,28 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
       setName((prev) =>
         prev === "Antigravity Work" ? "cx-Work" : switchEnginePrefix(prev, "codex")
       );
+      setUseDefaultHome(false);
     }
+    setSyncSourceProfileId("default");
+    setSyncHistoryEnabled(false);
+    setEngineSyncSources([]);
     setTestResult(null);
     setFetchedModels([]);
+  }, [engine]);
+
+  useEffect(() => {
+    let active = true;
+    void window.multiLauncher
+      .listEngineSyncSources(engine)
+      .then((list) => {
+        if (active) setEngineSyncSources(list);
+      })
+      .catch(() => {
+        if (active) setEngineSyncSources([]);
+      });
+    return () => {
+      active = false;
+    };
   }, [engine]);
 
   const sameEngineProfiles = sortProfiles(
@@ -452,8 +473,8 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
                       <div className="field-hint">
                         {t(
                           lang,
-                          "从默认客户端或已有多开配置复制历史会话记录到新窗口。",
-                          "Copy conversation history from default app or another profile."
+                          "仅从同引擎的默认客户端或已有多开配置复制历史会话记录（会标注各来源当前登录账号，避免混入其他账号聊天）。",
+                          "Copy conversation history from a same-engine source (shows detected account per source to prevent mixing accounts)."
                         )}
                       </div>
                       {syncHistoryEnabled && (
@@ -463,16 +484,32 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
                           value={syncSourceProfileId}
                           onChange={(e) => setSyncSourceProfileId(e.target.value)}
                         >
-                          <option value="default">
-                            {engine === "antigravity"
-                              ? t(lang, "当前默认 Antigravity 客户端", "Default Antigravity App")
-                              : t(lang, "当前默认 Codex 客户端", "Default Codex App")}
-                          </option>
-                          {sameEngineProfiles.map((p) => (
-                            <option key={p.id} value={p.id}>
-                              {p.name} ({p.id})
-                            </option>
-                          ))}
+                          {engineSyncSources.length > 0 ? (
+                            engineSyncSources.map((src) => {
+                              const acct =
+                                src.account.email ||
+                                src.account.label ||
+                                t(lang, "未检测到账号", "No account");
+                              return (
+                                <option key={src.id} value={src.id}>
+                                  {`${src.name} · ${acct} (${src.conversationCount} ${t(lang, "条", "chats")})`}
+                                </option>
+                              );
+                            })
+                          ) : (
+                            <>
+                              <option value="default">
+                                {engine === "antigravity"
+                                  ? t(lang, "当前默认 Antigravity 客户端", "Default Antigravity App")
+                                  : t(lang, "当前默认 Codex 客户端", "Default Codex App")}
+                              </option>
+                              {sameEngineProfiles.map((p) => (
+                                <option key={p.id} value={p.id}>
+                                  {p.name} ({p.id})
+                                </option>
+                              ))}
+                            </>
+                          )}
                         </select>
                       )}
                     </div>

@@ -12,7 +12,9 @@ import { APP_NAME, getAppPaths } from "./paths.js";
 import {
   createProfile,
   getProfileStats,
+  getProfileSyncInspection,
   getRuntimeStatus,
+  listEngineSyncSources,
   listProfileBackups,
   listSavedProfileModels,
   migrateProfileStorage,
@@ -192,6 +194,10 @@ function registerIpcHandlers(): void {
       migrateProfileStorage(input.profileId, input.targetRoot)
   );
   ipcMain.handle("profiles:sync-resources", (_e, input) => syncProfileResources(input));
+  ipcMain.handle("profiles:sync-inspection", (_e, id: string) => getProfileSyncInspection(id));
+  ipcMain.handle("profiles:engine-sync-sources", (_e, engine: EngineType) =>
+    listEngineSyncSources(engine)
+  );
   ipcMain.handle("profiles:stats", (_e, id: string) => getProfileStats(id));
   ipcMain.handle("profiles:backups", (_e, id: string) => listProfileBackups(id));
   ipcMain.handle("profiles:restore-backup", (_e, input) => restoreProfileBackup(input));

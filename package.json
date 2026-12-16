@@ -1,10 +1,10 @@
 {
-  "name": "antigravity-multi-launcher",
-  "productName": "Antigravity Multi Launcher",
-  "version": "0.3.3",
+  "name": "ai-multi-launcher",
+  "productName": "AI Multi Launcher",
+  "version": "0.4.0",
   "private": false,
   "license": "MIT",
-  "description": "Multi-instance profile launcher and isolation manager for Google Antigravity (2.0 / IDE) and OpenAI Codex Desktop on Windows & macOS.",
+  "description": "Multi-instance profile launcher and isolation manager for AI desktop clients (Google Antigravity 2.0 / IDE & OpenAI Codex / ChatGPT) on Windows & macOS.",
   "author": "JamesAlaHZS",
   "repository": {
     "type": "git",

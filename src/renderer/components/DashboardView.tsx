@@ -85,9 +85,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <RefreshCw size={15} />
             <span>{t(lang, "刷新状态", "Refresh")}</span>
           </button>
-          <button className="btn btn-agy" onClick={() => onOpenCreate("antigravity")}>
+          <button className="btn btn-primary" onClick={() => onOpenCreate("antigravity")}>
             <Plus size={16} />
-            <span>{t(lang, "新建 Antigravity 多开", "New Antigravity")}</span>
+            <span>{t(lang, "新建多开配置", "New Profile")}</span>
           </button>
         </div>
       </div>

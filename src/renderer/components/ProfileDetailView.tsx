@@ -14,15 +14,18 @@ import {
   Zap
 } from "lucide-react";
 import type {
+  AccountIdentitySummary,
   AppInfo,
   ConfigBackupItem,
   LanguageCode,
   ProfileAuthMode,
   ProfileConversationStats,
   ProfileRecord,
+  ProfileSyncInspection,
   ProviderTestResult,
   ReasoningEffort,
-  RuntimeStatusItem
+  RuntimeStatusItem,
+  SyncSourceCandidate
 } from "@shared/types";
 import {
   getEnginePrefix,
@@ -84,10 +87,12 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
   const [syncConfig, setSyncConfig] = useState<boolean>(false);
   const [syncConv, setSyncConv] = useState<boolean>(true);
   const [syncMode, setSyncMode] = useState<"merge" | "replace">("merge");
+  const [allowCrossAccount, setAllowCrossAccount] = useState<boolean>(false);
   const [syncing, setSyncing] = useState<boolean>(false);
   const [useDefaultHome, setUseDefaultHome] = useState<boolean>(Boolean(profile.useDefaultHome));
   const [autoSyncFrom, setAutoSyncFrom] = useState<string>(profile.autoSyncConversationsFrom ?? "");
   const [profileStats, setProfileStats] = useState<ProfileConversationStats | null>(null);
+  const [syncInspection, setSyncInspection] = useState<ProfileSyncInspection | null>(null);
 
   const [backups, setBackups] = useState<ConfigBackupItem[]>([]);
   const [launchLog, setLaunchLog] = useState<string>("");
@@ -124,30 +129,58 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
     setIconColor(profile.appearance.iconBackgroundColor);
     setUseDefaultHome(Boolean(profile.useDefaultHome));
     setAutoSyncFrom(profile.autoSyncConversationsFrom ?? "");
+    setAllowCrossAccount(false);
+    setSyncInspection(null);
     setTestResult(null);
   }, [profile.id, profile.timestamps.updatedAt]);
 
   async function loadProfileStats() {
-    try {
-      const stats = await window.multiLauncher.getProfileStats(profile.id);
-      setProfileStats(stats);
-    } catch {
-      setProfileStats(null);
-    }
+    const [statsRes, inspectionRes] = await Promise.allSettled([
+      window.multiLauncher.getProfileStats(profile.id),
+      window.multiLauncher.getProfileSyncInspection(profile.id)
+    ]);
+    setProfileStats(statsRes.status === "fulfilled" ? statsRes.value : null);
+    setSyncInspection(inspectionRes.status === "fulfilled" ? inspectionRes.value : null);
   }
 
   useEffect(() => {
-    if (profile.useDefaultHome && syncSource === "default") {
-      const firstPeer = allProfiles.find(
-        (p) => p.engine === profile.engine && p.id !== profile.id && p.status === "active"
-      );
-      if (firstPeer) {
-        setSyncSource(firstPeer.id);
+    const validSources = syncInspection?.profileId === profile.id ? syncInspection.sources : null;
+    if (validSources) {
+      if (validSources.length === 0) {
+        setSyncSource("");
+        return;
       }
-    } else if (!profile.useDefaultHome && syncSource === profile.id) {
-      setSyncSource("default");
+      if (!validSources.some((s) => s.id === syncSource)) {
+        const preferred = validSources.find((s) => s.syncAllowedByDefault) ?? validSources[0];
+        setSyncSource(preferred.id);
+        setAllowCrossAccount(false);
+      }
+      return;
     }
-  }, [profile.id, profile.useDefaultHome, allProfiles]);
+
+    const sameEnginePeerIds = new Set(
+      allProfiles
+        .filter((p) => p.engine === profile.engine && p.id !== profile.id && p.status === "active")
+        .map((p) => p.id)
+    );
+    const defaultAllowed = !(profile.engine === "antigravity" && profile.useDefaultHome);
+    const isCurrentValid =
+      (syncSource === "default" && defaultAllowed) || sameEnginePeerIds.has(syncSource);
+
+    if (!isCurrentValid) {
+      if (defaultAllowed) {
+        setSyncSource("default");
+      } else {
+        const firstPeer = Array.from(sameEnginePeerIds)[0] ?? "";
+        setSyncSource(firstPeer);
+      }
+      setAllowCrossAccount(false);
+    }
+  }, [profile.id, profile.engine, profile.useDefaultHome, allProfiles, syncInspection, syncSource]);
+
+  useEffect(() => {
+    setAllowCrossAccount(false);
+  }, [profile.id, syncSource, syncConv]);
 
   useEffect(() => {
     if (tab === "logs") {
@@ -175,6 +208,38 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
       (p) => p.engine === profile.engine && p.id !== profile.id && p.status === "active"
     )
   );
+  const inspectedSources: SyncSourceCandidate[] =
+    syncInspection?.profileId === profile.id ? syncInspection.sources : [];
+  const selectedSourceCandidate =
+    inspectedSources.find((s) => s.id === syncSource) ?? null;
+  const requiresCrossAccountConfirm = Boolean(
+    syncConv && selectedSourceCandidate && !selectedSourceCandidate.syncAllowedByDefault
+  );
+
+  function formatAccountText(account?: AccountIdentitySummary | null): string {
+    if (!account) return t(lang, "检测中...", "Detecting...");
+    if (account.email) return account.email;
+    if (account.label) return account.label;
+    if (account.accountId) return account.accountId.slice(0, 12);
+    if (account.authKind === "api_key") return "API Key";
+    return t(lang, "未检测到已登录账号", "Not signed in");
+  }
+
+  function formatSourceOptionLabel(source: SyncSourceCandidate): string {
+    const accountText = formatAccountText(source.account);
+    const matchTag =
+      source.accountMatch === "same"
+        ? t(lang, "同账号", "Same account")
+        : source.accountMatch === "mismatch"
+          ? t(lang, "不同账号·默认拦截", "Different account · Blocked")
+          : source.accountMatch === "source_unassigned"
+            ? t(lang, "未知账号·默认拦截", "Unknown account · Blocked")
+            : source.accountMatch === "target_unassigned"
+              ? t(lang, "目标未登录", "Target unsigned")
+              : t(lang, "无账号信息", "No account");
+    return `${source.name} · ${accountText} [${matchTag} · ${source.conversationCount} ${t(lang, "条", "chats")}]`;
+  }
+
   const expectedPrefix = getEnginePrefix(profile.engine);
   const normalizedNamePreview = normalizeProfileName(name, profile.engine);
 
@@ -272,6 +337,10 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
   }
 
   async function handleSyncNow() {
+    if (!syncSource) {
+      onNotify(t(lang, "当前没有可用的同引擎同步来源", "No compatible sync source available"));
+      return;
+    }
     setSyncing(true);
     try {
       const res = await window.multiLauncher.syncProfileResources({
@@ -280,9 +349,11 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
         syncConversations: syncConv,
         sourceType: syncSource === "default" ? "default" : "profile",
         sourceProfileId: syncSource === "default" ? undefined : syncSource,
-        syncMode
+        syncMode,
+        allowCrossAccount: requiresCrossAccountConfirm ? allowCrossAccount : false
       });
       await loadProfileStats();
+      setAllowCrossAccount(false);
       if (res.copiedItems.length > 0) {
         const convNote =
           typeof res.syncedConversations === "number"
@@ -292,15 +363,33 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                 ` (${res.syncedConversations} conversations updated)`
               )
             : "";
-        onNotify(`${t(lang, "同步完成：", "Synced: ")}${res.copiedItems.join(", ")}${convNote}`);
-      } else {
+        const filteredNote =
+          typeof res.skippedForeignConversations === "number" &&
+          res.skippedForeignConversations > 0
+            ? t(
+                lang,
+                `；已自动过滤 ${res.skippedForeignConversations} 条异账号历史记录`,
+                `; filtered ${res.skippedForeignConversations} foreign-account chats`
+              )
+            : "";
         onNotify(
-          t(
-            lang,
-            "所有对话记录已是最新状态，无需重复拷贝",
-            "Already up to date; no new files to copy"
-          )
+          `${t(lang, "同步完成：", "Synced: ")}${res.copiedItems.join(", ")}${convNote}${filteredNote}`
         );
+      } else {
+        const filteredOnlyNote =
+          typeof res.skippedForeignConversations === "number" &&
+          res.skippedForeignConversations > 0
+            ? t(
+                lang,
+                `未发现可同步的同账号新记录（已自动跳过 ${res.skippedForeignConversations} 条其他账号会话）`,
+                `No same-account chats to sync (skipped ${res.skippedForeignConversations} foreign-account chats)`
+              )
+            : t(
+                lang,
+                "所有同账号对话记录已是最新状态，无需重复拷贝",
+                "Already up to date; no new files to copy"
+              );
+        onNotify(filteredOnlyNote);
       }
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err));
@@ -791,22 +880,46 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                           "Off (Keep completely separate per-account history)"
                         )}
                       </option>
-                      <option value="default">
-                        {t(
-                          lang,
-                          "每次启动前，自动从本机默认 Antigravity 主窗口增量同步最新聊天记录",
-                          "Auto-sync latest conversations from Default Antigravity before launch"
-                        )}
-                      </option>
-                      {peerProfiles.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {t(
-                            lang,
-                            `每次启动前，自动从「${p.name}」增量同步聊天记录`,
-                            `Auto-sync from "${p.name}" before launch`
-                          )}
-                        </option>
-                      ))}
+                      {inspectedSources.length > 0 ? (
+                        inspectedSources.map((src) => (
+                          <option
+                            key={src.id}
+                            value={src.id}
+                            disabled={!src.syncAllowedByDefault && autoSyncFrom !== src.id}
+                          >
+                            {src.id === "default"
+                              ? t(
+                                  lang,
+                                  `每次启动前，自动从本机默认 Antigravity 同步 · ${formatAccountText(src.account)}${src.syncAllowedByDefault ? "" : "（账号不匹配·已禁用）"}`,
+                                  `Auto-sync from Default Antigravity · ${formatAccountText(src.account)}${src.syncAllowedByDefault ? "" : " (Account mismatch)"}`
+                                )
+                              : t(
+                                  lang,
+                                  `每次启动前，自动从「${src.name}」同步 · ${formatAccountText(src.account)}${src.syncAllowedByDefault ? "" : "（账号不匹配·已禁用）"}`,
+                                  `Auto-sync from "${src.name}" · ${formatAccountText(src.account)}${src.syncAllowedByDefault ? "" : " (Account mismatch)"}`
+                                )}
+                          </option>
+                        ))
+                      ) : (
+                        <>
+                          <option value="default">
+                            {t(
+                              lang,
+                              "每次启动前，自动从本机默认 Antigravity 主窗口增量同步最新聊天记录",
+                              "Auto-sync latest conversations from Default Antigravity before launch"
+                            )}
+                          </option>
+                          {peerProfiles.map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {t(
+                                lang,
+                                `每次启动前，自动从「${p.name}」增量同步聊天记录`,
+                                `Auto-sync from "${p.name}" before launch`
+                              )}
+                            </option>
+                          ))}
+                        </>
+                      )}
                     </select>
                   </div>
                 )}
@@ -912,68 +1025,122 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
           </div>
 
           <div className="surface-card">
-            <h3 className="surface-title">
-              {t(lang, "手动同步技能、MCP 与历史会话", "Sync Skills, MCP & Conversations")}
-            </h3>
+            <div
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: 12,
+                flexWrap: "wrap",
+                marginBottom: 8
+              }}
+            >
+              <h3 className="surface-title" style={{ margin: 0 }}>
+                {profile.engine === "antigravity"
+                  ? t(lang, "手动同步 Antigravity 技能、MCP 与历史会话", "Sync Antigravity Skills, MCP & Conversations")
+                  : t(lang, "手动同步 Codex 技能、MCP 与历史会话", "Sync Codex Skills, MCP & Sessions")}
+              </h3>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <span className="status-chip pass">
+                  {t(lang, "当前登录账号：", "Account: ")}
+                  {formatAccountText(syncInspection?.targetAccount)}
+                </span>
+                {profileStats && (
+                  <span className="count-pill">
+                    {t(
+                      lang,
+                      `当前会话：${profileStats.conversationCount} 条`,
+                      `Chats: ${profileStats.conversationCount}`
+                    )}
+                  </span>
+                )}
+              </div>
+            </div>
             <p className="surface-desc">
               {profile.useDefaultHome
                 ? t(
                     lang,
-                    "当前配置已与默认主窗口实时共享，无需从默认主窗口手动拷贝；如需从其他独立配置导入对话，请在下方选择其他来源。",
-                    "Already sharing live history with default Antigravity. Select another profile below if you want to import from it."
+                    "当前配置已与默认主窗口实时共享，无需从默认主窗口手动拷贝；如需从其他同引擎同账号配置导入对话，请在下方选择来源。",
+                    "Already sharing live history with default window. Select another same-engine profile below if needed."
                   )
-                : t(
-                    lang,
-                    "随时从本机默认窗口或其他同引擎多开配置同步历史对话、Brain 产物、MCP 与技能（同步对话前请确保目标窗口已关闭）。",
-                    "Sync MCP servers, skills, plugins, or conversation history on demand (stop target window first)."
-                  )}
+                : profile.engine === "antigravity"
+                  ? t(
+                      lang,
+                      "严格限定在 Antigravity 引擎内部同步，并默认核验源/目标 Google 账号一致，防止不同软件或不同账号的聊天记录混在一起（同步前请关闭目标窗口）。",
+                      "Strictly limited to Antigravity sources with automatic Google account verification to prevent cross-engine or cross-account leaks."
+                    )
+                  : t(
+                      lang,
+                      "严格限定在 Codex 引擎内部同步，并默认核验源/目标 ChatGPT 账号一致、自动过滤异账号会话文件，且重建本地索引避免跨目录串写（同步前请关闭目标窗口）。",
+                      "Strictly limited to Codex sources with ChatGPT account verification, per-session creator_account_id filtering, and isolated local index rebuild."
+                    )}
             </p>
             <div className="form-grid">
               <div className="form-row-2">
                 <div className="field-group">
-                  <label className="field-label">{t(lang, "同步来源", "Source")}</label>
+                  <label className="field-label">
+                    {profile.engine === "antigravity"
+                      ? t(lang, "同步来源（仅限 Antigravity）", "Sync Source (Antigravity Only)")
+                      : t(lang, "同步来源（仅限 Codex）", "Sync Source (Codex Only)")}
+                  </label>
                   <select
                     className="select-input"
                     value={syncSource}
                     onChange={(e) => setSyncSource(e.target.value)}
                   >
-                    {!profile.useDefaultHome && (
-                      <option value="default">
-                        {profile.engine === "antigravity"
-                          ? t(lang, "本机默认 Antigravity 主窗口 (~/.gemini)", "Default Antigravity (~/.gemini)")
-                          : t(lang, "本机默认 Codex (~/.codex)", "Default Codex (~/.codex)")}
-                      </option>
+                    {inspectedSources.length > 0 ? (
+                      inspectedSources.map((src) => (
+                        <option key={src.id} value={src.id}>
+                          {formatSourceOptionLabel(src)}
+                        </option>
+                      ))
+                    ) : (
+                      <>
+                        {!profile.useDefaultHome && (
+                          <option value="default">
+                            {profile.engine === "antigravity"
+                              ? t(lang, "本机默认 Antigravity 主窗口 (~/.gemini)", "Default Antigravity (~/.gemini)")
+                              : t(lang, "本机默认 Codex (~/.codex)", "Default Codex (~/.codex)")}
+                          </option>
+                        )}
+                        {peerProfiles.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name} ({p.id})
+                          </option>
+                        ))}
+                      </>
                     )}
-                    {peerProfiles.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} ({p.id})
-                      </option>
-                    ))}
                   </select>
                 </div>
 
-                {profile.engine === "antigravity" && (
-                  <div className="field-group">
-                    <label className="field-label">{t(lang, "对话同步策略", "Sync Strategy")}</label>
-                    <select
-                      className="select-input"
-                      value={syncMode}
-                      onChange={(e) => setSyncMode(e.target.value as "merge" | "replace")}
-                    >
-                      <option value="merge">
-                        {t(lang, "安全增量合并（推荐 · 保留双方所有对话）", "Safe Merge (Keep both sides)")}
-                      </option>
-                      <option value="replace">
-                        {t(lang, "完全镜像同步（使目标与来源对话完全一致）", "Mirror Replace (Match source exactly)")}
-                      </option>
-                    </select>
-                  </div>
-                )}
+                <div className="field-group">
+                  <label className="field-label">{t(lang, "对话同步策略", "Sync Strategy")}</label>
+                  <select
+                    className="select-input"
+                    value={syncMode}
+                    onChange={(e) => setSyncMode(e.target.value as "merge" | "replace")}
+                  >
+                    <option value="merge">
+                      {profile.engine === "codex"
+                        ? t(lang, "安全增量合并（推荐 · 保留双方会话并自动过滤异账号）", "Safe Merge (Keep both sides & filter foreign accounts)")
+                        : t(lang, "安全增量合并（推荐 · 保留双方所有对话）", "Safe Merge (Keep both sides)")}
+                    </option>
+                    <option value="replace">
+                      {profile.engine === "codex"
+                        ? t(lang, "完全镜像同步（仅保留来源中的同账号会话）", "Mirror Replace (Match same-account source sessions)")
+                        : t(lang, "完全镜像同步（使目标与来源对话完全一致）", "Mirror Replace (Match source exactly)")}
+                    </option>
+                  </select>
+                </div>
               </div>
 
               <div className="form-row-2">
                 <label className="toggle-card" style={{ cursor: "pointer" }}>
-                  <span>{t(lang, "同步历史对话记录与产物 (conversations / brain)", "Sync Conversation History & Artifacts")}</span>
+                  <span>
+                    {profile.engine === "antigravity"
+                      ? t(lang, "同步 Antigravity 历史对话与产物 (conversations / brain)", "Sync Antigravity Conversations & Brain")
+                      : t(lang, "同步 Codex 历史会话记录 (sessions / session_index)", "Sync Codex Session History (sessions / session_index)")}
+                  </span>
                   <input
                     type="checkbox"
                     checked={syncConv}
@@ -981,7 +1148,11 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                   />
                 </label>
                 <label className="toggle-card" style={{ cursor: "pointer" }}>
-                  <span>{t(lang, "同步 MCP、Skills 与全局设置", "Sync MCP, Skills & Settings")}</span>
+                  <span>
+                    {profile.engine === "antigravity"
+                      ? t(lang, "同步 MCP、Skills 与全局设置", "Sync MCP, Skills & Settings")
+                      : t(lang, "同步 AGENTS.md、MCP、Skills 与插件", "Sync AGENTS.md, MCP, Skills & Plugins")}
+                  </span>
                   <input
                     type="checkbox"
                     checked={syncConfig}
@@ -989,6 +1160,50 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                   />
                 </label>
               </div>
+
+              {selectedSourceCandidate && syncConv && !selectedSourceCandidate.syncAllowedByDefault && (
+                <div
+                  className="toggle-card"
+                  style={{
+                    borderColor: "rgba(220,38,38,0.45)",
+                    background: "rgba(220,38,38,0.05)",
+                    flexDirection: "column",
+                    alignItems: "stretch",
+                    gap: 8
+                  }}
+                >
+                  <div style={{ fontSize: 13, fontWeight: 700, color: "var(--danger)" }}>
+                    {selectedSourceCandidate.accountMatch === "mismatch"
+                      ? t(
+                          lang,
+                          "检测到跨账号同步风险，已默认拦截",
+                          "Cross-account conversation sync blocked by default"
+                        )
+                      : t(
+                          lang,
+                          "无法识别来源登录账号，已默认拦截防串号",
+                          "Unverified source account blocked by default"
+                        )}
+                  </div>
+                  <div style={{ fontSize: 12.5, color: "var(--text-secondary)" }}>
+                    {selectedSourceCandidate.reason}
+                  </div>
+                  <label style={{ display: "flex", alignItems: "center", gap: 8, cursor: "pointer", fontSize: 12.5 }}>
+                    <input
+                      type="checkbox"
+                      checked={allowCrossAccount}
+                      onChange={(e) => setAllowCrossAccount(e.target.checked)}
+                    />
+                    <span>
+                      {t(
+                        lang,
+                        "我已知晓来源与目标账号不同（或来源账号未识别），仍强制允许本次同步",
+                        "I understand the accounts differ (or source is unverified) and explicitly allow this sync"
+                      )}
+                    </span>
+                  </label>
+                </div>
+              )}
 
               <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: 10 }}>
                 {isRunning && syncConv && (
@@ -1000,8 +1215,11 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                   className="btn btn-primary"
                   disabled={
                     syncing ||
+                    !syncSource ||
                     (!syncConfig && !syncConv) ||
-                    (profile.useDefaultHome && syncSource === "default")
+                    (isRunning && syncConv) ||
+                    (profile.useDefaultHome && syncSource === "default") ||
+                    (requiresCrossAccountConfirm && !allowCrossAccount)
                   }
                   onClick={handleSyncNow}
                 >

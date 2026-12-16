@@ -18,7 +18,7 @@ export interface ProcessRow {
 async function listSystemProcesses(): Promise<ProcessRow[]> {
   if (getRuntimePlatform() === "win32") {
     const script =
-      "Get-CimInstance Win32_Process | Where-Object { ($_.CommandLine -match 'user-data-dir|\\.gemini|profiles|Antigravity' -or -not $_.CommandLine) -and ($_.Name -notmatch 'Antigravity Multi Launcher|powershell|pwsh') } | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,@{Name='StartedAt';Expression={if ($_.CreationDate) {$_.CreationDate.ToUniversalTime().ToString('o')}}} | ConvertTo-Json -Compress";
+      "Get-CimInstance Win32_Process | Where-Object { ($_.CommandLine -match 'user-data-dir|\\.gemini|profiles|Antigravity' -or -not $_.CommandLine) -and ($_.Name -notmatch 'AI Multi Launcher|Antigravity Multi Launcher|powershell|pwsh') } | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine,@{Name='StartedAt';Expression={if ($_.CreationDate) {$_.CreationDate.ToUniversalTime().ToString('o')}}} | ConvertTo-Json -Compress";
     const { stdout } = await execFileAsync("powershell.exe", ["-NoProfile", "-Command", script], {
       maxBuffer: 8 * 1024 * 1024,
       timeout: 8000
@@ -101,6 +101,8 @@ function isManagerProcess(command: string, processName?: string | null): boolean
   const lowerName = (processName ?? "").toLowerCase();
   const lowerCmd = command.toLowerCase();
   return (
+    lowerName.includes("ai multi launcher") ||
+    lowerCmd.includes("ai multi launcher") ||
     lowerName.includes("antigravity multi launcher") ||
     lowerCmd.includes("antigravity multi launcher")
   );

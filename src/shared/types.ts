@@ -123,6 +123,45 @@ export interface UpdateProfileInput {
   };
 }
 
+export type AccountMatchStatus =
+  | "same"
+  | "mismatch"
+  | "target_unassigned"
+  | "source_unassigned"
+  | "unknown";
+
+export interface AccountIdentitySummary {
+  engine: EngineType;
+  authKind: "google" | "chatgpt" | "api_key" | "unknown";
+  accountId: string | null;
+  email: string | null;
+  displayName: string | null;
+  label: string | null;
+}
+
+export interface SyncSourceCandidate {
+  id: string;
+  sourceType: "default" | "profile";
+  sourceProfileId?: string;
+  engine: EngineType;
+  antigravityVariant?: AntigravityVariant;
+  name: string;
+  dataDir: string;
+  conversationCount: number;
+  account: AccountIdentitySummary;
+  accountMatch: AccountMatchStatus;
+  syncAllowedByDefault: boolean;
+  reason?: string;
+}
+
+export interface ProfileSyncInspection {
+  profileId: string;
+  engine: EngineType;
+  targetAccount: AccountIdentitySummary;
+  targetConversationCount: number;
+  sources: SyncSourceCandidate[];
+}
+
 export interface SyncResourcesInput {
   profileId: string;
   syncConfigAndSkills: boolean;
@@ -130,6 +169,15 @@ export interface SyncResourcesInput {
   sourceType: "default" | "profile";
   sourceProfileId?: string;
   syncMode?: "merge" | "replace";
+  allowCrossAccount?: boolean;
+}
+
+export interface SyncResourcesResult {
+  copiedItems: string[];
+  syncedConversations?: number;
+  skippedForeignConversations?: number;
+  sourceAccount?: AccountIdentitySummary;
+  targetAccount?: AccountIdentitySummary;
 }
 
 export interface ProfileConversationStats {
@@ -282,10 +330,9 @@ export interface MultiLauncherApi {
     profileId: string,
     targetRoot?: string
   ) => Promise<{ profile: ProfileRecord; targetDir: string }>;
-  syncProfileResources: (input: SyncResourcesInput) => Promise<{
-    copiedItems: string[];
-    syncedConversations?: number;
-  }>;
+  syncProfileResources: (input: SyncResourcesInput) => Promise<SyncResourcesResult>;
+  getProfileSyncInspection: (profileId: string) => Promise<ProfileSyncInspection>;
+  listEngineSyncSources: (engine: EngineType) => Promise<SyncSourceCandidate[]>;
   getProfileStats: (profileId: string) => Promise<ProfileConversationStats>;
   listConfigBackups: (profileId: string) => Promise<ConfigBackupItem[]>;
   restoreConfigBackup: (input: { profileId: string; backupPath: string }) => Promise<{ ok: boolean }>;

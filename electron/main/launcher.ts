@@ -46,7 +46,7 @@ function macInfoPlist(profile: ProfileRecord): string {
   <key>CFBundleExecutable</key>
   <string>launcher</string>
   <key>CFBundleIdentifier</key>
-  <string>com.jamesalahzs.antigravitymultilauncher.profile.${profile.id}</string>
+  <string>com.jamesalahzs.aimultilauncher.profile.${profile.id}</string>
   <key>CFBundleInfoDictionaryVersion</key>
   <string>6.0</string>
   <key>CFBundleName</key>
@@ -54,7 +54,7 @@ function macInfoPlist(profile: ProfileRecord): string {
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   <key>CFBundleShortVersionString</key>
-  <string>0.2.0</string>
+  <string>0.4.0</string>
   <key>CFBundleVersion</key>
   <string>1</string>
   <key>NSHighResolutionCapable</key>

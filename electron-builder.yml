@@ -1,5 +1,5 @@
-appId: com.jamesalahzs.antigravitymultilauncher
-productName: Antigravity Multi Launcher
+appId: com.jamesalahzs.aimultilauncher
+productName: AI Multi Launcher
 copyright: Copyright © 2026 JamesAlaHZS
 directories:
   output: release
@@ -26,7 +26,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: Antigravity Multi Launcher
+  shortcutName: AI Multi Launcher
 portable:
   artifactName: "${productName}-${version}-portable-${arch}.${ext}"
 mac:

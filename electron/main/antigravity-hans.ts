@@ -197,11 +197,11 @@ export async function downloadAntigravityHansOverlay(): Promise<AntigravityHansS
     const [overlayRes, versionRes] = await Promise.all([
       fetch(`${HANS_RAW_BASE_URL}/${HANS_OVERLAY_FILENAME}`, {
         signal: controller.signal,
-        headers: { "User-Agent": "Antigravity-Multi-Launcher" }
+        headers: { "User-Agent": "AI-Multi-Launcher" }
       }),
       fetch(`${HANS_RAW_BASE_URL}/VERSION`, {
         signal: controller.signal,
-        headers: { "User-Agent": "Antigravity-Multi-Launcher" }
+        headers: { "User-Agent": "AI-Multi-Launcher" }
       }).catch(() => null)
     ]);
 

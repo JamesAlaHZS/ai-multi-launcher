@@ -1,8 +1,8 @@
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-# Antigravity Multi Launcher（Antigravity & Codex 多开助手）
+# AI Multi Launcher（AI 多开助手）
 
-在 Windows 和 macOS 上同时运行多个相互隔离的 **Google Antigravity（2.0 桌面端 / Antigravity IDE）** 与 **OpenAI Codex / ChatGPT** 桌面配置。每个配置都拥有独立的登录账号、系统凭据域、API Key、自定义网关、模型、应用数据目录与指定历史会话。
+在 Windows 和 macOS 上同时运行多个相互隔离的 AI 桌面客户端配置，目前原生支持 **Google Antigravity（2.0 桌面端 / Antigravity IDE）** 与 **OpenAI Codex / ChatGPT**。每个配置都拥有独立的登录账号、系统凭据域、API Key、自定义网关、模型、应用数据目录与严格隔离的历史会话。
 
 > 本项目架构与交互参照 [JqyModi/codex-multi-launcher](https://github.com/JqyModi/codex-multi-launcher) 设计，采用 **Electron + React 19 + TypeScript** 完整开源实现，并深度适配新增了 **Google Antigravity 双形态（2.0 Hub & IDE）多开隔离管理**。
 
@@ -13,7 +13,7 @@
 - **认证与网关自由切换**：
   - **Antigravity**：支持 `Google 账号独立登录 (OAuth)`、`Gemini 官方 API Key`、`自定义 LLM Gateway / 反代（AGY_LLM_GATEWAY_*）`、独立 HTTP/HTTPS 代理及指定 WSL 发行版绑定。
   - **Codex**：支持 `ChatGPT 账号独立登录`、`OpenAI 官方 API Key`、`第三方 Responses 兼容接口`。
-- **配置继承与会话同步**：新建配置或运行中可一键同步默认客户端或其他多开窗口的 **MCP 服务、Skills、Plugins、全局规则** 与 **历史对话记录**，并自动挂载本机 `.ssh` 与 `.gitconfig`，确保隔离实例内的 Git / SSH 远程开发开箱即用。
+- **严格防串号的配置继承与会话同步**：新建配置或手动同步时，仅允许同引擎（Antigravity ↔ Antigravity、Codex ↔ Codex）同步并自动核验源/目标登录账号，跨软件直接阻止、跨账号默认拦截并明确展示各来源已登录邮箱；Codex 同步会自动按每条会话的 `creator_account_id` 过滤异账号记录，并重建本地索引避免跨目录串写。
 - **无损迁移已有 Codex 配置**：自动检测本机已有的 `Codex Profile Manager` 配置，一键无损纳管，原目录与历史记录零改动。
 - **自定义存储盘与一键跨盘迁移（节省 C 盘空间）**：支持将管理器元数据、Antigravity 多开目录与 Codex 多开目录统一放置在非系统盘（如 `F:\antigravity\profiles`、`F:\CODEX-MULTI\codex-profiles`），并支持将已导入的历史 C 盘配置一键无损迁移到目标盘。
 

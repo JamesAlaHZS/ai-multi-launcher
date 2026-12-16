@@ -23,6 +23,8 @@ const api = {
   migrateProfileStorage: (profileId, targetRoot) =>
     ipcRenderer.invoke("profiles:migrate-storage", { profileId, targetRoot }),
   syncProfileResources: (input) => ipcRenderer.invoke("profiles:sync-resources", input),
+  getProfileSyncInspection: (profileId) => ipcRenderer.invoke("profiles:sync-inspection", profileId),
+  listEngineSyncSources: (engine) => ipcRenderer.invoke("profiles:engine-sync-sources", engine),
   getProfileStats: (profileId) => ipcRenderer.invoke("profiles:stats", profileId),
   listConfigBackups: (profileId) => ipcRenderer.invoke("profiles:backups", profileId),
   restoreConfigBackup: (input) => ipcRenderer.invoke("profiles:restore-backup", input),

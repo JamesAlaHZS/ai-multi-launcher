@@ -6,7 +6,8 @@ import type { AntigravityVariant, EngineType } from "../../src/shared/types.js";
 import { normalizeProfileName } from "../../src/shared/profile-utils.js";
 import { fileExistsSync } from "./fs-utils.js";
 
-export const APP_NAME = "Antigravity Multi Launcher";
+export const APP_NAME = "AI Multi Launcher";
+export const LEGACY_APP_NAME = "Antigravity Multi Launcher";
 
 export function getRuntimePlatform(): "win32" | "darwin" | "linux" {
   const override = process.env.MULTI_LAUNCHER_PLATFORM_OVERRIDE;
@@ -71,7 +72,16 @@ function resolveDefaultDataRoot(_home: string, roaming: string): string {
       return path.join(exeDir, "portable-data");
     }
   }
-  return path.join(roaming, APP_NAME);
+  const primaryDir = path.join(roaming, APP_NAME);
+  const legacyDir = path.join(roaming, LEGACY_APP_NAME);
+  if (
+    !fileExistsSync(path.join(primaryDir, "profiles.json")) &&
+    (fileExistsSync(path.join(legacyDir, "profiles.json")) ||
+      fileExistsSync(path.join(legacyDir, "settings.json")))
+  ) {
+    return legacyDir;
+  }
+  return primaryDir;
 }
 
 function resolveDefaultAntigravityStorageRoot(home: string): string {

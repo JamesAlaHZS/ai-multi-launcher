@@ -5,6 +5,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { promisify } from "node:util";
 import type { ConfigBackupItem, ProfileRecord } from "../../src/shared/types.js";
+import { assertDirectoryMatchesEngine } from "./account-identity.js";
 import {
   copyEntryIfExists,
   ensureDir,
@@ -131,6 +132,7 @@ export async function inheritAntigravityConfigAndSkills(
     return [];
   }
 
+  await assertDirectoryMatchesEngine(sourceGeminiDir, "antigravity");
   await ensureDir(targetConfigDir);
   const copied: string[] = [];
   for (const entry of INHERITED_GEMINI_CONFIG_ENTRIES) {
@@ -362,6 +364,7 @@ export async function syncAntigravityConversations(
     return { copiedItems: [], syncedConversations: 0 };
   }
 
+  await assertDirectoryMatchesEngine(sourceGeminiDir, "antigravity");
   await ensureDir(targetDataDir);
   const copiedItems: string[] = [];
   let syncedConversations = 0;
