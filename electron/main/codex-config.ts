@@ -151,14 +151,483 @@ export async function inheritDefaultCodexResources(
       copied.push(entry);
     }
   }
-  // Also preserve MCP/trusted projects from default config.toml if profile config doesn't exist yet
+  // Also preserve MCP/trusted projects from default config.toml if profile config doesn't exist yet,
+  // while stripping shared local gateways (e.g. Magpie) and source-home marketplace paths.
   const defaultToml = path.join(sourceCodexHome, "config.toml");
   const targetToml = path.join(profile.paths.profileHome, "config.toml");
   if ((await pathExists(defaultToml)) && !(await pathExists(targetToml))) {
-    await fs.copyFile(defaultToml, targetToml);
-    copied.push("config.toml (sections)");
+    const sourceText = await fs.readFile(defaultToml, "utf8");
+    const sanitized = isolateCodexConfigTomlText(sourceText, {
+      mode: "inherit",
+      profileBaseUrl: profile.provider.baseUrl,
+      profileModel: profile.provider.model,
+      sourceCodexHome
+    });
+    await fs.writeFile(targetToml, sanitized.text, { encoding: "utf8", mode: 0o600 });
+    copied.push(
+      sanitized.changed ? "config.toml (sanitized)" : "config.toml (sections)"
+    );
   }
   return copied;
+}
+
+const MAGPIE_CATALOG_FILENAMES = new Set([
+  "magpie-desktop-models.json",
+  "magpie-models.json"
+]);
+
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]", "0.0.0.0"]);
+
+const AMBIENT_CODEX_BASE_URL_ENV_VARS = [
+  "OPENAI_BASE_URL",
+  "OPENAI_API_BASE",
+  "CHATGPT_BASE_URL"
+] as const;
+
+const AMBIENT_CODEX_AUTH_ENV_VARS = [
+  "OPENAI_API_KEY",
+  "CODEX_API_KEY",
+  "OPENAI_ORG_ID",
+  "OPENAI_PROJECT_ID"
+] as const;
+
+export interface CodexConfigIsolationResult {
+  text: string;
+  changed: boolean;
+  removedKeys: string[];
+  removedTables: string[];
+  warnings: string[];
+  detectedGatewayUrl: string | null;
+}
+
+export interface CodexLaunchIsolationResult {
+  changed: boolean;
+  removedKeys: string[];
+  warnings: string[];
+  detectedGatewayUrl: string | null;
+  backupPath?: string;
+}
+
+function stripTomlInlineComment(rawValue: string): string {
+  let quote: '"' | "'" | null = null;
+  let escaped = false;
+  for (let i = 0; i < rawValue.length; i += 1) {
+    const ch = rawValue[i];
+    if (quote === '"') {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        quote = null;
+      }
+      continue;
+    }
+    if (quote === "'") {
+      if (ch === "'") {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "#") {
+      return rawValue.slice(0, i).trim();
+    }
+  }
+  return rawValue.trim();
+}
+
+function parseTomlStringValue(rawValue: string): string | null {
+  const cleaned = stripTomlInlineComment(rawValue);
+  if (cleaned.startsWith('"') && cleaned.endsWith('"') && cleaned.length >= 2) {
+    try {
+      const parsed = JSON.parse(cleaned);
+      return typeof parsed === "string" ? parsed : null;
+    } catch {
+      return cleaned.slice(1, -1);
+    }
+  }
+  if (cleaned.startsWith("'") && cleaned.endsWith("'") && cleaned.length >= 2) {
+    return cleaned.slice(1, -1);
+  }
+  return null;
+}
+
+function parseTomlKeyValue(line: string): { key: string; value: string | null } | null {
+  const match = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*(.+)$/);
+  if (!match) return null;
+  return {
+    key: match[1],
+    value: parseTomlStringValue(match[2])
+  };
+}
+
+function parseTomlTableHeader(line: string): string | null {
+  const trimmed = line.trim();
+  const match = trimmed.match(/^\[\[?([^\[\]]+?)\]\]?\s*(?:#.*)?$/);
+  return match ? match[1].trim() : null;
+}
+
+function isMagpieCommentLine(line: string | undefined): boolean {
+  return Boolean(line && /^\s*#\s*magpie\b/i.test(line));
+}
+
+function isMagpieCatalogValue(value: string | null): boolean {
+  if (!value) return false;
+  const baseName = path.win32.basename(value.replace(/\//g, "\\")).toLowerCase();
+  return MAGPIE_CATALOG_FILENAMES.has(baseName);
+}
+
+function normalizeUrlForCompare(rawUrl: string | undefined): string {
+  return rawUrl ? rawUrl.trim().replace(/\/+$/, "").toLowerCase() : "";
+}
+
+function parseLoopbackUrl(rawUrl: string | null): URL | null {
+  if (!rawUrl) return null;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function isCodexBackendApiLoopback(url: URL): boolean {
+  const normalizedPath = url.pathname.replace(/\/+$/, "").toLowerCase();
+  return (
+    normalizedPath === "/backend-api/codex" ||
+    normalizedPath.startsWith("/backend-api/codex/")
+  );
+}
+
+function isPathInsideDir(candidatePath: string | null, rootDir: string | undefined): boolean {
+  if (!candidatePath || !rootDir) return false;
+  const stripWinPrefix = (value: string) =>
+    value
+      .replace(/^\\\\\?\\/, "")
+      .replace(/^\/\/\?\//, "")
+      .replace(/\\/g, "/")
+      .replace(/\/+$/, "")
+      .toLowerCase();
+  const normCandidate = stripWinPrefix(candidatePath);
+  const normRoot = stripWinPrefix(path.resolve(rootDir));
+  return normCandidate === normRoot || normCandidate.startsWith(`${normRoot}/`);
+}
+
+function isNamespacedGatewayModel(model: string | null | undefined): boolean {
+  return Boolean(model && model.trim().includes("/"));
+}
+
+function stripTomlMarketplaceTablesForSource(
+  lines: string[],
+  sourceCodexHome: string,
+  removedTables: string[]
+): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const tableName = parseTomlTableHeader(lines[i]);
+    if (!tableName || !/^marketplaces\./i.test(tableName)) {
+      out.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    let j = i + 1;
+    let sourceValue: string | null = null;
+    while (j < lines.length && !parseTomlTableHeader(lines[j])) {
+      const kv = parseTomlKeyValue(lines[j]);
+      if (kv?.key === "source") {
+        sourceValue = kv.value;
+      }
+      j += 1;
+    }
+    if (isPathInsideDir(sourceValue, sourceCodexHome)) {
+      removedTables.push(tableName);
+      i = j;
+      continue;
+    }
+    for (let k = i; k < j; k += 1) {
+      out.push(lines[k]);
+    }
+    i = j;
+  }
+  return out;
+}
+
+function stripTomlTableByName(
+  lines: string[],
+  targetTableLower: string,
+  removedTables: string[]
+): string[] {
+  const out: string[] = [];
+  let i = 0;
+  while (i < lines.length) {
+    const tableName = parseTomlTableHeader(lines[i]);
+    if (!tableName || tableName.toLowerCase() !== targetTableLower) {
+      out.push(lines[i]);
+      i += 1;
+      continue;
+    }
+    removedTables.push(tableName);
+    let j = i + 1;
+    while (j < lines.length && !parseTomlTableHeader(lines[j])) {
+      j += 1;
+    }
+    i = j;
+  }
+  return out;
+}
+
+export function isolateCodexConfigTomlText(
+  tomlText: string,
+  options: {
+    mode: "launch" | "inherit";
+    profileBaseUrl?: string;
+    profileModel?: string;
+    sourceCodexHome?: string;
+  }
+): CodexConfigIsolationResult {
+  const eol = tomlText.includes("\r\n") ? "\r\n" : "\n";
+  const hasTrailingNewline = tomlText.endsWith("\n");
+  const rawLines = tomlText.replace(/\r\n/g, "\n").split("\n");
+  if (hasTrailingNewline && rawLines[rawLines.length - 1] === "") {
+    rawLines.pop();
+  }
+
+  let firstTableIdx = rawLines.length;
+  let modelProvider: string | null = null;
+  let topLevelModel: string | null = null;
+  let openaiBaseUrl: string | null = null;
+  let openaiBaseUrlIdx = -1;
+  let modelCatalogJson: string | null = null;
+  let modelCatalogIdx = -1;
+  let hasMagpieProviderTable = false;
+
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const tableName = parseTomlTableHeader(rawLines[i]);
+    if (tableName) {
+      if (firstTableIdx === rawLines.length) {
+        firstTableIdx = i;
+      }
+      if (tableName.toLowerCase() === "model_providers.magpie") {
+        hasMagpieProviderTable = true;
+      }
+      continue;
+    }
+    if (i < firstTableIdx) {
+      const kv = parseTomlKeyValue(rawLines[i]);
+      if (!kv) continue;
+      if (kv.key === "model_provider") modelProvider = kv.value;
+      if (kv.key === "model") topLevelModel = kv.value;
+      if (kv.key === "openai_base_url") {
+        openaiBaseUrl = kv.value;
+        openaiBaseUrlIdx = i;
+      }
+      if (kv.key === "model_catalog_json") {
+        modelCatalogJson = kv.value;
+        modelCatalogIdx = i;
+      }
+    }
+  }
+
+  const removedKeys: string[] = [];
+  const removedTables: string[] = [];
+  const warnings: string[] = [];
+  const dropIndices = new Set<number>();
+
+  const profileBaseNorm = normalizeUrlForCompare(options.profileBaseUrl);
+  const effectiveBaseNorm = normalizeUrlForCompare(openaiBaseUrl ?? undefined);
+  const baseMatchesProfile = Boolean(profileBaseNorm && effectiveBaseNorm === profileBaseNorm);
+  const loopbackUrl = parseLoopbackUrl(openaiBaseUrl);
+  const openaiHasMagpieComment =
+    openaiBaseUrlIdx >= 0 && isMagpieCommentLine(rawLines[openaiBaseUrlIdx - 1]);
+  const catalogHasMagpieComment =
+    modelCatalogIdx >= 0 && isMagpieCommentLine(rawLines[modelCatalogIdx - 1]);
+  const catalogIsMagpie = isMagpieCatalogValue(modelCatalogJson) || catalogHasMagpieComment;
+
+  const isSharedMagpieGateway = Boolean(
+    openaiBaseUrl &&
+      !baseMatchesProfile &&
+      (openaiHasMagpieComment ||
+        (loopbackUrl &&
+          isCodexBackendApiLoopback(loopbackUrl) &&
+          (catalogIsMagpie || hasMagpieProviderTable || loopbackUrl.port === "3425")))
+  );
+
+  const effectiveModel = topLevelModel ?? options.profileModel ?? null;
+  const usesGatewayModel = isNamespacedGatewayModel(effectiveModel);
+  const usesCustomProvider = Boolean(
+    modelProvider && modelProvider.trim().toLowerCase() !== "openai"
+  );
+
+  let detectedGatewayUrl: string | null = null;
+  if (openaiBaseUrl && !baseMatchesProfile && loopbackUrl) {
+    detectedGatewayUrl = openaiBaseUrl;
+  }
+
+  if (options.mode === "inherit") {
+    if (openaiBaseUrl && !baseMatchesProfile && (isSharedMagpieGateway || loopbackUrl)) {
+      dropIndices.add(openaiBaseUrlIdx);
+      if (openaiHasMagpieComment) {
+        dropIndices.add(openaiBaseUrlIdx - 1);
+      }
+      removedKeys.push("openai_base_url");
+    }
+    if (modelCatalogIdx >= 0 && catalogIsMagpie) {
+      dropIndices.add(modelCatalogIdx);
+      if (catalogHasMagpieComment) {
+        dropIndices.add(modelCatalogIdx - 1);
+      }
+      removedKeys.push("model_catalog_json");
+    }
+    if (removedKeys.includes("model_catalog_json") && isNamespacedGatewayModel(topLevelModel)) {
+      const modelIdx = rawLines.findIndex(
+        (line, idx) => idx < firstTableIdx && parseTomlKeyValue(line)?.key === "model"
+      );
+      if (modelIdx >= 0) {
+        dropIndices.add(modelIdx);
+        removedKeys.push("model");
+      }
+    }
+  } else {
+    if (usesCustomProvider) {
+      if (detectedGatewayUrl) {
+        warnings.push(
+          `检测到自定义 model_provider="${modelProvider}" 且 openai_base_url 指向本地地址 ${detectedGatewayUrl}；未自动修改，多账号共用同一本地网关可能串用额度冷却。`
+        );
+      }
+    } else if (isSharedMagpieGateway) {
+      if (usesGatewayModel) {
+        warnings.push(
+          `检测到共享本地网关 ${openaiBaseUrl}（如 Magpie），但当前模型 "${effectiveModel}" 依赖该网关；已保留配置以避免中断。多账号共用时可能串用 429 冷却，建议切回官方原生模型后重启该实例。`
+        );
+      } else {
+        dropIndices.add(openaiBaseUrlIdx);
+        if (openaiHasMagpieComment) {
+          dropIndices.add(openaiBaseUrlIdx - 1);
+        }
+        removedKeys.push("openai_base_url");
+        if (modelCatalogIdx >= 0 && catalogIsMagpie) {
+          dropIndices.add(modelCatalogIdx);
+          if (catalogHasMagpieComment) {
+            dropIndices.add(modelCatalogIdx - 1);
+          }
+          removedKeys.push("model_catalog_json");
+        }
+      }
+    } else if (openaiBaseUrl && !baseMatchesProfile && loopbackUrl) {
+      warnings.push(
+        `检测到本地 openai_base_url=${openaiBaseUrl}；未识别为 Magpie 注入项，已保留配置。若多个 Codex 实例共用该网关，请确认其按账号隔离 429 冷却与额度状态。`
+      );
+    } else if (modelCatalogIdx >= 0 && catalogIsMagpie && !usesGatewayModel) {
+      dropIndices.add(modelCatalogIdx);
+      if (catalogHasMagpieComment) {
+        dropIndices.add(modelCatalogIdx - 1);
+      }
+      removedKeys.push("model_catalog_json");
+    }
+  }
+
+  let nextLines = rawLines.filter((_line, idx) => !dropIndices.has(idx));
+
+  if (options.mode === "inherit") {
+    nextLines = stripTomlTableByName(nextLines, "model_providers.magpie", removedTables);
+    if (options.sourceCodexHome) {
+      nextLines = stripTomlMarketplaceTablesForSource(
+        nextLines,
+        options.sourceCodexHome,
+        removedTables
+      );
+    }
+  }
+
+  const changed = removedKeys.length > 0 || removedTables.length > 0;
+  if (!changed) {
+    return {
+      text: tomlText,
+      changed: false,
+      removedKeys,
+      removedTables,
+      warnings,
+      detectedGatewayUrl
+    };
+  }
+
+  const text = `${nextLines.join(eol)}${hasTrailingNewline ? eol : ""}`;
+  return {
+    text,
+    changed: true,
+    removedKeys,
+    removedTables,
+    warnings,
+    detectedGatewayUrl
+  };
+}
+
+export async function isolateCodexConfigForLaunch(
+  profile: ProfileRecord
+): Promise<CodexLaunchIsolationResult> {
+  if (profile.auth.mode !== "chatgpt_account") {
+    return {
+      changed: false,
+      removedKeys: [],
+      warnings: [],
+      detectedGatewayUrl: null
+    };
+  }
+
+  const configPath = path.join(profile.paths.profileHome, "config.toml");
+  if (!(await pathExists(configPath))) {
+    return {
+      changed: false,
+      removedKeys: [],
+      warnings: [],
+      detectedGatewayUrl: null
+    };
+  }
+
+  const existing = await fs.readFile(configPath, "utf8");
+  const result = isolateCodexConfigTomlText(existing, {
+    mode: "launch",
+    profileBaseUrl: profile.provider.baseUrl,
+    profileModel: profile.provider.model
+  });
+
+  if (!result.changed) {
+    return {
+      changed: false,
+      removedKeys: result.removedKeys,
+      warnings: result.warnings,
+      detectedGatewayUrl: result.detectedGatewayUrl
+    };
+  }
+
+  const backupDir = path.join(profile.paths.profileHome, "backups");
+  await ensureDir(backupDir);
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const backupPath = path.join(backupDir, `config-pre-gateway-isolation-${stamp}.toml`);
+  await fs.copyFile(configPath, backupPath);
+
+  const tmpPath = `${configPath}.tmp-${process.pid}-${Date.now()}`;
+  await fs.writeFile(tmpPath, result.text, { encoding: "utf8", mode: 0o600 });
+  await fs.rename(tmpPath, configPath);
+
+  return {
+    changed: true,
+    removedKeys: result.removedKeys,
+    warnings: result.warnings,
+    detectedGatewayUrl: result.detectedGatewayUrl,
+    backupPath
+  };
 }
 
 interface CodexSessionFileInfo {
@@ -550,6 +1019,24 @@ export function buildCodexLaunchSpec(
     CODEX_ELECTRON_USER_DATA_PATH: profile.paths.userDataDir,
     USER_DATA_DIR: profile.paths.userDataDir
   };
+
+  for (const key of AMBIENT_CODEX_BASE_URL_ENV_VARS) {
+    if (profile.auth.mode === "chatgpt_account" || key !== profile.provider.envKeyName) {
+      delete env[key];
+    }
+  }
+
+  if (profile.auth.mode === "chatgpt_account") {
+    for (const key of AMBIENT_CODEX_AUTH_ENV_VARS) {
+      delete env[key];
+    }
+  } else if (profile.auth.mode === "third_party_responses") {
+    for (const key of ["OPENAI_API_KEY", "CODEX_API_KEY"] as const) {
+      if (key !== profile.provider.envKeyName) {
+        delete env[key];
+      }
+    }
+  }
 
   if (profile.provider.proxyUrl?.trim()) {
     const proxy = profile.provider.proxyUrl.trim();

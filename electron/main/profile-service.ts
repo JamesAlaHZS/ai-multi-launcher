@@ -50,6 +50,7 @@ import {
   buildCodexLaunchSpec,
   countCodexSessions,
   inheritDefaultCodexResources,
+  isolateCodexConfigForLaunch,
   listCodexConfigBackups,
   restoreCodexConfigBackup,
   syncCodexSessionHistory,
@@ -513,9 +514,23 @@ export async function openProfile(
       });
     } else {
       const codexConfigPath = path.join(profile.paths.profileHome, "config.toml");
-      // For ChatGPT account login profiles, preserve any existing config.toml so in-app model switches stay intact
+      // For ChatGPT account login profiles, preserve any existing config.toml so in-app model switches stay intact,
+      // but isolate away injected shared local gateways (e.g. Magpie) that share 429 cooldowns across accounts.
       if (profile.auth.mode !== "chatgpt_account" || !(await pathExists(codexConfigPath))) {
         await writeCodexConfig(profile, { preserveExtraSections: true });
+      } else {
+        const isolation = await isolateCodexConfigForLaunch(profile);
+        if (isolation.changed) {
+          await log("isolated shared local Codex gateway from config.toml", {
+            removedKeys: isolation.removedKeys,
+            detectedGatewayUrl: isolation.detectedGatewayUrl,
+            backupPath: isolation.backupPath,
+            restartRequired: Boolean(runningPrimary)
+          });
+        }
+        for (const warning of isolation.warnings) {
+          await log("codex gateway isolation warning", { warning });
+        }
       }
       if (requiresSecretApiKey(profile) && secretKey) {
         await writeCodexAuth(profile, secretKey);
