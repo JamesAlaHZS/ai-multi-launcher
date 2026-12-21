@@ -240,6 +240,7 @@ export interface ProviderTestInput {
 }
 
 export interface ProviderTestResult {
+  deviceLoginCommand?: string;
   ok: boolean;
   status: "ok" | "auth_failed" | "network_error" | "skipped" | "unknown_error";
   summary: string;

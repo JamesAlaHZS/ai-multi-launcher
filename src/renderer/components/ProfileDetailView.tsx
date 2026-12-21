@@ -711,6 +711,13 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                 <div>
                   <strong>{testResult.summary}</strong>
                   <div className="field-hint">{testResult.details}</div>
+                  {testResult.deviceLoginCommand && (
+                    <label>
+                      {t(lang, "在新的 PowerShell 窗口中运行以下两行", "Run both lines in a new PowerShell window")}
+                      <textarea readOnly rows={5} value={testResult.deviceLoginCommand}
+                        onFocus={(event) => event.currentTarget.select()} style={{ width: "100%" }} />
+                    </label>
+                  )}
                 </div>
               </div>
             )}

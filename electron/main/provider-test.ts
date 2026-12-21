@@ -1,3 +1,4 @@
+import { createServer } from "node:net";
 import type {
   ProviderModelsResult,
   ProviderTestInput,
@@ -8,9 +9,40 @@ function normalizeBaseUrl(raw: string): string {
   return raw.trim().replace(/\/+$/, "");
 }
 
+function probeLoginPort(): Promise<string | null> {
+  return new Promise((resolve) => {
+    const server = createServer((socket) => socket.destroy());
+    server.once("error", (error: NodeJS.ErrnoException) => resolve(error.code ?? "UNKNOWN"));
+    server.listen(1455, "127.0.0.1", () => server.close(() => resolve(null)));
+  });
+}
+
 export async function testProviderConnection(
-  input: ProviderTestInput
+  input: ProviderTestInput,
+  probe = probeLoginPort,
+  platform = process.platform
 ): Promise<ProviderTestResult> {
+  if (platform === "win32" && input.engine === "codex" && input.authMode === "chatgpt_account") {
+    const error = await probe();
+    if (!error) {
+      return {
+        ok: true, status: "ok",
+        summary: "本地登录端口 1455 可用",
+        details: "仅检查了本地监听权限，未验证账号或外网连接。"
+      };
+    }
+    const reason = error === "EACCES"
+      ? "Windows 拒绝监听（10013），请检查系统排除端口范围"
+      : error === "EADDRINUSE"
+        ? "端口被占用，请先完成或取消其他窗口的登录"
+        : "监听失败（" + error + "）";
+    return {
+      ok: false, status: "network_error",
+      summary: "Codex 登录端口 1455：" + reason,
+      details: "可使用 codex login --device-auth 绕过回调端口。请使用该配置的 CODEX_HOME，授权成功后重新启动此实例。"
+    };
+  }
+
   if (input.authMode === "google_account" || input.authMode === "chatgpt_account") {
     return {
       ok: true,

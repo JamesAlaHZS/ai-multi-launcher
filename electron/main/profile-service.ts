@@ -1172,6 +1172,19 @@ export async function testSavedProfileProvider(input: {
 }): Promise<ProviderTestResult> {
   const profile = await mustFindProfile(input.profileId);
   const apiKey = input.apiKey?.trim() || (await getProfileSecret(profile.id)) || undefined;
+  if (profile.engine === "codex" && profile.auth.mode === "chatgpt_account") {
+    const result = await testProviderConnection({ engine: profile.engine, authMode: profile.auth.mode });
+    if (!result.ok && profile.paths.profileHome) {
+      const cli = path.join(path.dirname(profile.paths.appPath), "resources", "codex.exe");
+      const executable = path.isAbsolute(cli) && await pathExists(cli) ? cli : "codex";
+      const quote = (value: string) => "'" + value.replace(/['‘’‚‛]/g, "''") + "'";
+      result.deviceLoginCommand = [
+        "$env:CODEX_HOME = " + quote(profile.paths.profileHome),
+        "& " + quote(executable) + " login --device-auth"
+      ].join("\n");
+    }
+    return result;
+  }
   return testProviderConnection({
     engine: profile.engine,
     authMode: profile.auth.mode,
