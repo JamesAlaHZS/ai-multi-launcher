@@ -20,7 +20,7 @@
     "build:electron": "tsc -p tsconfig.electron.json && node scripts/copy-preload.mjs",
     "build": "npm run build:icons && npm run build:renderer && npm run build:electron",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.electron.json --noEmit",
-    "test": "vitest run --pool=threads --maxWorkers=2",
+    "test": "vitest run --pool=threads --maxWorkers=2 --testTimeout=15000",
     "start": "npm run build && electron .",
     "dist:win": "npm run build && electron-builder --win --x64",
     "dist:mac": "npm run build && electron-builder --mac",

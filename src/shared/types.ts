@@ -332,6 +332,8 @@ export type PrewarmRunOutcome =
   | "sent"
   | "skipped_active"
   | "skipped_unsupported"
+  | "skipped_weekly_exhausted"
+  | "skipped_cooldown"
   | "skipped_disabled"
   | "failed";
 
@@ -416,10 +418,65 @@ export interface UpsertPrewarmPolicyInput {
   autoCleanSession: boolean;
 }
 
+export interface EngineAutoPrewarmConfig {
+  engine: EngineType;
+  enabled: boolean;
+  intervalMinutes: 15 | 30 | 60;
+  activeHoursEnabled: boolean;
+  activeStartTime: string;
+  activeEndTime: string;
+  wakeToRun: boolean;
+  staggerSeconds: number;
+  cooldownMinutes: number;
+  model: string;
+  reasoningEffort: "low" | "medium";
+  compactSystemPrompt: boolean;
+  antigravityGroups: AntigravityQuotaGroup[];
+  antigravityModels: {
+    gemini: string;
+    claude_gpt: string;
+  };
+  autoCleanSession: boolean;
+  message: string;
+  taskName?: string;
+  schedulerState: "unscheduled" | "scheduled" | "error";
+  schedulerMessage?: string;
+  lastSweepAt?: string | null;
+  lastSweepSummary?: string;
+  updatedAt: string;
+}
+
+export interface UpdateEngineAutoPrewarmInput {
+  engine: EngineType;
+  enabled?: boolean;
+  intervalMinutes?: 15 | 30 | 60;
+  activeHoursEnabled?: boolean;
+  activeStartTime?: string;
+  activeEndTime?: string;
+  wakeToRun?: boolean;
+  staggerSeconds?: number;
+  cooldownMinutes?: number;
+  model?: string;
+  reasoningEffort?: "low" | "medium";
+  compactSystemPrompt?: boolean;
+  antigravityGroups?: AntigravityQuotaGroup[];
+  antigravityModels?: {
+    gemini?: string;
+    claude_gpt?: string;
+  };
+  autoCleanSession?: boolean;
+  message?: string;
+}
+
 export interface PrewarmConfigState {
-  schemaVersion: 1;
+  schemaVersion: 2;
   codexPrewarmEnabled: boolean;
   antigravityPrewarmEnabled: boolean;
+  autoPrewarm: {
+    codex: EngineAutoPrewarmConfig;
+    antigravity: EngineAutoPrewarmConfig;
+  };
+  lastAttemptByProfile: Record<string, string>;
   policies: PrewarmPolicy[];
   runs: PrewarmRunEntry[];
 }
@@ -523,21 +580,13 @@ export interface MultiLauncherApi {
   getProfileQuota: (profileId: string) => Promise<ProfileQuotaSnapshot>;
   listCodexAvailableModels: (profileId?: string) => Promise<CodexModelsCatalogResult>;
   getPrewarmState: () => Promise<PrewarmConfigState>;
-  updatePrewarmToggles: (patch: {
-    codexPrewarmEnabled?: boolean;
-    antigravityPrewarmEnabled?: boolean;
-  }) => Promise<PrewarmConfigState>;
-  upsertPrewarmPolicy: (
-    input: UpsertPrewarmPolicyInput
-  ) => Promise<{ state: PrewarmConfigState; policy: PrewarmPolicy }>;
-  deletePrewarmPolicy: (policyId: string) => Promise<PrewarmConfigState>;
-  runPrewarmPolicyNow: (
-    policyId: string
-  ) => Promise<{ state: PrewarmConfigState; runs: PrewarmRunEntry[] }>;
-  runPrewarmForProfileNow: (input: RunProfilePrewarmInput) => Promise<{
+  updateAutoPrewarmConfig: (
+    input: UpdateEngineAutoPrewarmInput
+  ) => Promise<PrewarmConfigState>;
+  runAutoPrewarmSweepNow: (engine?: EngineType) => Promise<{
     state: PrewarmConfigState;
     runs: PrewarmRunEntry[];
-    latestQuota: ProfileQuotaSnapshot;
+    quotas: ProfileQuotaSnapshot[];
   }>;
   syncPrewarmSchedules: () => Promise<PrewarmConfigState>;
 }

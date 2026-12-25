@@ -1,10 +1,8 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import { promisify } from "node:util";
 import type {
   AntigravityQuotaGroup,
-  PrewarmPolicy,
   PrewarmRunEntry,
   ProfileQuotaSnapshot,
   ProfileRecord
@@ -17,7 +15,7 @@ import {
   resolveAgyCliExecutable,
   resolveCodexCliExecutable
 } from "./cli-resolver.js";
-import { readCodexProfileQuota } from "./codex-quota.js";
+import { markCodexProfileWindowAnchored, readCodexProfileQuota } from "./codex-quota.js";
 import { ensureDir } from "./fs-utils.js";
 import {
   DEFAULT_PREWARM_MESSAGE,
@@ -25,8 +23,6 @@ import {
   getPrewarmScratchCwd,
   writePrewarmRunLog
 } from "./prewarm-store.js";
-
-const execFileAsync = promisify(execFile);
 
 const COMPACT_INSTRUCTIONS_CONTENT =
   "You are a minimal acknowledgement endpoint. Reply with a single token and never call any tool or inspect files.";
@@ -216,30 +212,66 @@ export type CliExecutorFn = (
   options: { env: NodeJS.ProcessEnv; cwd: string; timeoutMs: number }
 ) => Promise<CommandExecutionResult>;
 
+/**
+ * Uses `spawn` with `stdio: ["ignore", "pipe", "pipe"]` so stdin immediately sees EOF.
+ * CRITICAL: `execFile` leaves a piped stdin open, which causes `codex exec` to print
+ * "Reading additional input from stdin..." and hang until timeout!
+ */
 export const defaultCliExecutor: CliExecutorFn = async (executablePath, args, options) => {
   const launch = buildCliSpawnArgs(executablePath, args);
-  try {
-    const { stdout, stderr } = await execFileAsync(launch.command, launch.args, {
+  return new Promise<CommandExecutionResult>((resolve) => {
+    const child = spawn(launch.command, launch.args, {
       env: options.env,
       cwd: options.cwd,
-      timeout: options.timeoutMs,
-      maxBuffer: 4 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true
     });
-    return { exitCode: 0, stdout: stdout ?? "", stderr: stderr ?? "" };
-  } catch (err) {
-    const execErr = err as {
-      code?: number | string;
-      stdout?: string;
-      stderr?: string;
-      message?: string;
+
+    let settled = false;
+    let stdout = "";
+    let stderr = "";
+    const maxBytes = 4 * 1024 * 1024;
+
+    const finish = (result: CommandExecutionResult) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
     };
-    return {
-      exitCode: typeof execErr.code === "number" ? execErr.code : 1,
-      stdout: execErr.stdout ?? "",
-      stderr: execErr.stderr || execErr.message || String(err)
-    };
-  }
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish({
+        exitCode: 124,
+        stdout,
+        stderr: `${stderr}\nProcess timed out after ${options.timeoutMs}ms`.trim()
+      });
+    }, options.timeoutMs);
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      if (stdout.length < maxBytes) {
+        stdout += chunk.toString("utf8");
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      if (stderr.length < maxBytes) {
+        stderr += chunk.toString("utf8");
+      }
+    });
+
+    child.on("error", (err) => {
+      finish({ exitCode: 1, stdout, stderr: err.message || String(err) });
+    });
+
+    child.on("close", (code) => {
+      finish({ exitCode: typeof code === "number" ? code : 1, stdout, stderr });
+    });
+  });
 };
 
 export interface PrewarmRunnerDeps {
@@ -265,12 +297,19 @@ async function ensureCompactInstructionsFile(): Promise<string> {
   return filePath;
 }
 
+export interface CodexPrewarmTaskSpec {
+  id: string;
+  name: string;
+  model: string;
+  reasoningEffort: "low" | "medium";
+  message: string;
+  skipIfActive: boolean;
+  compactSystemPrompt: boolean;
+}
+
 export async function runCodexProfilePrewarm(
   profile: ProfileRecord,
-  policy: Pick<
-    PrewarmPolicy,
-    "id" | "name" | "model" | "reasoningEffort" | "message" | "skipIfActive" | "compactSystemPrompt"
-  >,
+  policy: CodexPrewarmTaskSpec,
   deps: PrewarmRunnerDeps = {}
 ): Promise<{ run: PrewarmRunEntry; latestQuota: ProfileQuotaSnapshot }> {
   const startedAt = new Date().toISOString();
@@ -278,9 +317,11 @@ export async function runCodexProfilePrewarm(
   const readQuota = deps.readCodexQuota ?? ((p) => readCodexProfileQuota(p));
   const resolveCli =
     deps.resolveCodexCli ?? (async () => (await resolveCodexCliExecutable()).path);
+  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
 
   const beforeQuota = await readQuota(profile);
   const before5h = beforeQuota.windows.find((w) => w.kind === "five_hour") ?? null;
+  const beforeWeekly = beforeQuota.windows.find((w) => w.kind === "weekly") ?? null;
 
   if (profile.auth.mode !== "chatgpt_account") {
     return {
@@ -324,6 +365,32 @@ export async function runCodexProfilePrewarm(
     };
   }
 
+  if (
+    beforeQuota.ordinaryUsageAllowed === false ||
+    (beforeWeekly && beforeWeekly.remainingPercent !== null && beforeWeekly.remainingPercent <= 0)
+  ) {
+    return {
+      latestQuota: beforeQuota,
+      run: {
+        id: randomUUID(),
+        policyId: policy.id,
+        policyName: policy.name,
+        profileId: profile.id,
+        profileName: profile.name,
+        engine: "codex",
+        groupId: "codex",
+        model: policy.model,
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        outcome: "skipped_weekly_exhausted",
+        beforeUsedPercent: before5h?.usedPercent ?? null,
+        afterUsedPercent: before5h?.usedPercent ?? null,
+        afterResetsAt: before5h?.resetsAt ?? null,
+        message: "本周额度已耗尽或账号暂不可用，已自动跳过预热。"
+      }
+    };
+  }
+
   if (policy.skipIfActive && beforeQuota.hasActiveFiveHourWindow) {
     return {
       latestQuota: beforeQuota,
@@ -342,7 +409,7 @@ export async function runCodexProfilePrewarm(
         beforeUsedPercent: before5h?.usedPercent ?? null,
         afterUsedPercent: before5h?.usedPercent ?? null,
         afterResetsAt: before5h?.resetsAt ?? null,
-        message: `当前 5h 窗口已在计时（已用 ${before5h?.usedPercent ?? 0}%），无需重复预热，已跳过。`
+        message: `当前 5h 窗口已在计时（剩余 ${before5h?.remainingPercent ?? 100}%），无需重复预热，已跳过。`
       }
     };
   }
@@ -438,8 +505,18 @@ export async function runCodexProfilePrewarm(
   }
 
   const usage = parseCodexExecJsonOutput(execRes.stdout);
+  // Brief pause before post-check so a locked resetsAt can be verified cleanly
+  await sleep(2_500);
   const afterQuota = await readQuota(profile);
   const after5h = afterQuota.windows.find((w) => w.kind === "five_hour") ?? null;
+  if (after5h?.resetsAt) {
+    const resetEpoch = Math.floor(Date.parse(after5h.resetsAt) / 1000);
+    if (Number.isFinite(resetEpoch) && resetEpoch > 0) {
+      markCodexProfileWindowAnchored(profile.id, resetEpoch);
+      after5h.active = true;
+      afterQuota.hasActiveFiveHourWindow = true;
+    }
+  }
 
   const tokenNote =
     usage.inputTokens !== null
@@ -473,19 +550,23 @@ export async function runCodexProfilePrewarm(
   };
 }
 
+export interface AntigravityPrewarmTaskSpec {
+  id: string;
+  name: string;
+  reasoningEffort: "low" | "medium";
+  message: string;
+  skipIfActive: boolean;
+  antigravityGroups?: AntigravityQuotaGroup[];
+  antigravityModels?: {
+    gemini?: string;
+    claude_gpt?: string;
+  };
+  autoCleanSession: boolean;
+}
+
 export async function runAntigravityProfilePrewarm(
   profile: ProfileRecord,
-  policy: Pick<
-    PrewarmPolicy,
-    | "id"
-    | "name"
-    | "reasoningEffort"
-    | "message"
-    | "skipIfActive"
-    | "antigravityGroups"
-    | "antigravityModels"
-    | "autoCleanSession"
-  >,
+  policy: AntigravityPrewarmTaskSpec,
   deps: PrewarmRunnerDeps = {}
 ): Promise<{ runs: PrewarmRunEntry[]; latestQuota: ProfileQuotaSnapshot }> {
   const executeCli = deps.executeCli ?? defaultCliExecutor;

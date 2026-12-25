@@ -1,11 +1,11 @@
-import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type {
+  EngineAutoPrewarmConfig,
+  EngineType,
   PrewarmConfigState,
-  PrewarmPolicy,
   PrewarmRunEntry,
-  UpsertPrewarmPolicyInput
+  UpdateEngineAutoPrewarmInput
 } from "../../src/shared/types.js";
 import { ensureDir, readJsonFile, writeJsonFile } from "./fs-utils.js";
 import { getAppPaths } from "./paths.js";
@@ -13,13 +13,47 @@ import { getAppPaths } from "./paths.js";
 export const DEFAULT_PREWARM_MESSAGE =
   "只回复1，不要读取文件、调用工具或执行其他工作。";
 
-const EMPTY_STATE: PrewarmConfigState = {
-  schemaVersion: 1,
-  codexPrewarmEnabled: false,
-  antigravityPrewarmEnabled: false,
-  policies: [],
-  runs: []
-};
+function defaultEngineConfig(engine: EngineType): EngineAutoPrewarmConfig {
+  return {
+    engine,
+    enabled: false,
+    intervalMinutes: 15,
+    activeHoursEnabled: false,
+    activeStartTime: "07:00",
+    activeEndTime: "23:00",
+    wakeToRun: false,
+    staggerSeconds: 15,
+    cooldownMinutes: 30,
+    model: engine === "codex" ? "gpt-6-luna" : "gemini-helium-low",
+    reasoningEffort: "low",
+    compactSystemPrompt: false,
+    antigravityGroups: ["gemini"],
+    antigravityModels: {
+      gemini: "gemini-helium-low",
+      claude_gpt: "claude-sonnet-5.5"
+    },
+    autoCleanSession: true,
+    message: DEFAULT_PREWARM_MESSAGE,
+    schedulerState: "unscheduled",
+    lastSweepAt: null,
+    updatedAt: new Date(0).toISOString()
+  };
+}
+
+function createEmptyState(): PrewarmConfigState {
+  return {
+    schemaVersion: 2,
+    codexPrewarmEnabled: false,
+    antigravityPrewarmEnabled: false,
+    autoPrewarm: {
+      codex: defaultEngineConfig("codex"),
+      antigravity: defaultEngineConfig("antigravity")
+    },
+    lastAttemptByProfile: {},
+    policies: [],
+    runs: []
+  };
+}
 
 let mutationChain: Promise<void> = Promise.resolve();
 
@@ -48,129 +82,138 @@ export function getCompactInstructionsFile(): string {
   return path.join(getAppPaths().appDataDir, "prewarm-compact-instructions.md");
 }
 
-function normalizeState(raw: Partial<PrewarmConfigState> | null | undefined): PrewarmConfigState {
+function normalizeEngineConfig(
+  engine: EngineType,
+  raw: Partial<EngineAutoPrewarmConfig> | undefined,
+  legacyEnabled?: boolean
+): EngineAutoPrewarmConfig {
+  const base = defaultEngineConfig(engine);
   if (!raw || typeof raw !== "object") {
-    return structuredClone(EMPTY_STATE);
+    return { ...base, enabled: Boolean(legacyEnabled) };
   }
+  const interval =
+    raw.intervalMinutes === 30 || raw.intervalMinutes === 60 ? raw.intervalMinutes : 15;
   return {
-    schemaVersion: 1,
-    codexPrewarmEnabled: Boolean(raw.codexPrewarmEnabled),
-    antigravityPrewarmEnabled: Boolean(raw.antigravityPrewarmEnabled),
+    ...base,
+    ...raw,
+    engine,
+    enabled: raw.enabled !== undefined ? Boolean(raw.enabled) : Boolean(legacyEnabled),
+    intervalMinutes: interval,
+    activeHoursEnabled: Boolean(raw.activeHoursEnabled),
+    activeStartTime:
+      typeof raw.activeStartTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.activeStartTime)
+        ? raw.activeStartTime
+        : base.activeStartTime,
+    activeEndTime:
+      typeof raw.activeEndTime === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(raw.activeEndTime)
+        ? raw.activeEndTime
+        : base.activeEndTime,
+    wakeToRun: Boolean(raw.wakeToRun),
+    staggerSeconds:
+      typeof raw.staggerSeconds === "number"
+        ? Math.max(0, Math.min(300, Math.round(raw.staggerSeconds)))
+        : base.staggerSeconds,
+    cooldownMinutes:
+      typeof raw.cooldownMinutes === "number"
+        ? Math.max(5, Math.min(240, Math.round(raw.cooldownMinutes)))
+        : base.cooldownMinutes,
+    model: typeof raw.model === "string" && raw.model.trim() ? raw.model.trim() : base.model,
+    reasoningEffort: raw.reasoningEffort === "medium" ? "medium" : "low",
+    compactSystemPrompt: Boolean(raw.compactSystemPrompt),
+    antigravityGroups:
+      Array.isArray(raw.antigravityGroups) && raw.antigravityGroups.length > 0
+        ? Array.from(new Set(raw.antigravityGroups))
+        : base.antigravityGroups,
+    antigravityModels: {
+      gemini: raw.antigravityModels?.gemini?.trim() || base.antigravityModels.gemini,
+      claude_gpt: raw.antigravityModels?.claude_gpt?.trim() || base.antigravityModels.claude_gpt
+    },
+    autoCleanSession: raw.autoCleanSession !== false,
+    message:
+      typeof raw.message === "string" && raw.message.trim()
+        ? raw.message.trim().slice(0, 240)
+        : base.message,
+    schedulerState:
+      raw.schedulerState === "scheduled" || raw.schedulerState === "error"
+        ? raw.schedulerState
+        : "unscheduled"
+  };
+}
+
+function normalizeState(
+  raw: (Partial<Omit<PrewarmConfigState, "schemaVersion">> & { schemaVersion?: number }) | null | undefined
+): PrewarmConfigState {
+  if (!raw || typeof raw !== "object") {
+    return createEmptyState();
+  }
+  const codex = normalizeEngineConfig("codex", raw.autoPrewarm?.codex, raw.codexPrewarmEnabled);
+  const antigravity = normalizeEngineConfig(
+    "antigravity",
+    raw.autoPrewarm?.antigravity,
+    raw.antigravityPrewarmEnabled
+  );
+  return {
+    schemaVersion: 2,
+    codexPrewarmEnabled: codex.enabled,
+    antigravityPrewarmEnabled: antigravity.enabled,
+    autoPrewarm: { codex, antigravity },
+    lastAttemptByProfile:
+      raw.lastAttemptByProfile && typeof raw.lastAttemptByProfile === "object"
+        ? { ...raw.lastAttemptByProfile }
+        : {},
     policies: Array.isArray(raw.policies) ? raw.policies : [],
-    runs: Array.isArray(raw.runs) ? raw.runs.slice(0, 120) : []
+    runs: Array.isArray(raw.runs) ? raw.runs.slice(0, 100) : []
   };
 }
 
 export async function loadPrewarmState(): Promise<PrewarmConfigState> {
-  const raw = await readJsonFile<Partial<PrewarmConfigState>>(getPrewarmStoreFile(), EMPTY_STATE);
-  return normalizeState(raw);
+  const raw = await readJsonFile<Record<string, unknown>>(getPrewarmStoreFile(), {});
+  return normalizeState(raw as Partial<PrewarmConfigState>);
 }
 
 async function savePrewarmState(state: PrewarmConfigState): Promise<void> {
   await writeJsonFile(getPrewarmStoreFile(), {
     ...state,
-    schemaVersion: 1,
-    runs: state.runs.slice(0, 120)
+    schemaVersion: 2,
+    codexPrewarmEnabled: state.autoPrewarm.codex.enabled,
+    antigravityPrewarmEnabled: state.autoPrewarm.antigravity.enabled,
+    runs: state.runs.slice(0, 100)
   });
 }
 
-export async function updatePrewarmMasterToggles(patch: {
-  codexPrewarmEnabled?: boolean;
-  antigravityPrewarmEnabled?: boolean;
-}): Promise<PrewarmConfigState> {
+export async function updateEngineAutoPrewarmRecord(
+  input: UpdateEngineAutoPrewarmInput
+): Promise<{ state: PrewarmConfigState; config: EngineAutoPrewarmConfig }> {
   return serializeMutation(async () => {
     const state = await loadPrewarmState();
-    if (patch.codexPrewarmEnabled !== undefined) {
-      state.codexPrewarmEnabled = Boolean(patch.codexPrewarmEnabled);
-    }
-    if (patch.antigravityPrewarmEnabled !== undefined) {
-      state.antigravityPrewarmEnabled = Boolean(patch.antigravityPrewarmEnabled);
-    }
+    const prev = state.autoPrewarm[input.engine];
+    const merged = normalizeEngineConfig(input.engine, {
+      ...prev,
+      ...input,
+      antigravityModels: input.antigravityModels
+        ? {
+            gemini: input.antigravityModels.gemini ?? prev.antigravityModels.gemini,
+            claude_gpt: input.antigravityModels.claude_gpt ?? prev.antigravityModels.claude_gpt
+          }
+        : prev.antigravityModels,
+      updatedAt: new Date().toISOString()
+    });
+    state.autoPrewarm[input.engine] = merged;
+    state.codexPrewarmEnabled = state.autoPrewarm.codex.enabled;
+    state.antigravityPrewarmEnabled = state.autoPrewarm.antigravity.enabled;
     await savePrewarmState(state);
-    return state;
+    return { state, config: merged };
   });
 }
 
-export async function upsertPrewarmPolicyRecord(
-  input: UpsertPrewarmPolicyInput
-): Promise<{ state: PrewarmConfigState; policy: PrewarmPolicy }> {
-  return serializeMutation(async () => {
-    const state = await loadPrewarmState();
-    const now = new Date().toISOString();
-    const existingIdx = input.id
-      ? state.policies.findIndex((p) => p.id === input.id)
-      : -1;
-    const existing = existingIdx >= 0 ? state.policies[existingIdx] : null;
-
-    const cleanProfileIds = Array.from(
-      new Set(input.profileIds.map((id) => id.trim()).filter(Boolean))
-    );
-    const staggerSeconds = Math.max(0, Math.min(300, Math.round(input.staggerSeconds ?? 20)));
-    const message = (input.message?.trim() || DEFAULT_PREWARM_MESSAGE).slice(0, 240);
-
-    const policy: PrewarmPolicy = {
-      id: existing?.id ?? randomUUID(),
-      name: input.name.trim() || (input.engine === "codex" ? "Codex 5h 窗口预热" : "Antigravity 5h 窗口预热"),
-      engine: input.engine,
-      enabled: Boolean(input.enabled),
-      profileIds: cleanProfileIds,
-      scheduleMode: input.scheduleMode === "once" ? "once" : "weekly",
-      weekdays: Array.from(new Set(input.weekdays)),
-      oneTimeDate: input.scheduleMode === "once" ? input.oneTimeDate?.trim() || undefined : undefined,
-      localTime: input.localTime.trim(),
-      wakeToRun: Boolean(input.wakeToRun),
-      skipIfActive: input.skipIfActive !== false,
-      staggerSeconds,
-      model: input.model.trim() || (input.engine === "codex" ? "gpt-6-luna" : "gemini-helium-low"),
-      reasoningEffort: input.reasoningEffort === "medium" ? "medium" : "low",
-      antigravityGroups:
-        input.engine === "antigravity"
-          ? input.antigravityGroups?.length
-            ? Array.from(new Set(input.antigravityGroups))
-            : ["gemini"]
-          : undefined,
-      antigravityModels:
-        input.engine === "antigravity"
-          ? {
-              gemini: input.antigravityModels?.gemini?.trim() || "gemini-helium-low",
-              claude_gpt: input.antigravityModels?.claude_gpt?.trim() || "claude-sonnet-5.5"
-            }
-          : undefined,
-      message,
-      compactSystemPrompt: Boolean(input.compactSystemPrompt),
-      autoCleanSession: input.autoCleanSession !== false,
-      taskName: existing?.taskName,
-      schedulerState: existing?.schedulerState ?? "unscheduled",
-      schedulerMessage: existing?.schedulerMessage,
-      lastRunAt: existing?.lastRunAt ?? null,
-      lastRunSummary: existing?.lastRunSummary,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now
-    };
-
-    if (existingIdx >= 0) {
-      state.policies[existingIdx] = policy;
-    } else {
-      state.policies.unshift(policy);
-    }
-
-    await savePrewarmState(state);
-    return { state, policy };
-  });
-}
-
-export async function updatePolicySchedulerMetadata(
-  policyId: string,
-  patch: Pick<PrewarmPolicy, "taskName" | "schedulerState" | "schedulerMessage"> & {
-    enabled?: boolean;
-  }
+export async function updateAutoPrewarmSchedulerMetadata(
+  engine: EngineType,
+  patch: Pick<EngineAutoPrewarmConfig, "taskName" | "schedulerState" | "schedulerMessage">
 ): Promise<PrewarmConfigState> {
   return serializeMutation(async () => {
     const state = await loadPrewarmState();
-    const idx = state.policies.findIndex((p) => p.id === policyId);
-    if (idx < 0) return state;
-    state.policies[idx] = {
-      ...state.policies[idx],
+    state.autoPrewarm[engine] = {
+      ...state.autoPrewarm[engine],
       ...patch,
       updatedAt: new Date().toISOString()
     };
@@ -179,37 +222,25 @@ export async function updatePolicySchedulerMetadata(
   });
 }
 
-export async function deletePrewarmPolicyRecord(
-  policyId: string
-): Promise<{ state: PrewarmConfigState; removed: PrewarmPolicy | null }> {
-  return serializeMutation(async () => {
-    const state = await loadPrewarmState();
-    const removed = state.policies.find((p) => p.id === policyId) ?? null;
-    state.policies = state.policies.filter((p) => p.id !== policyId);
-    await savePrewarmState(state);
-    return { state, removed };
-  });
-}
-
-export async function appendPrewarmRuns(
-  policyId: string | null,
+export async function recordAutoPrewarmSweep(
+  engine: EngineType,
   newRuns: PrewarmRunEntry[],
-  summary?: string
+  summary: string,
+  attemptedProfileIds: string[]
 ): Promise<PrewarmConfigState> {
   return serializeMutation(async () => {
     const state = await loadPrewarmState();
-    state.runs = [...newRuns, ...state.runs].slice(0, 120);
-    if (policyId) {
-      const idx = state.policies.findIndex((p) => p.id === policyId);
-      if (idx >= 0) {
-        state.policies[idx] = {
-          ...state.policies[idx],
-          lastRunAt: new Date().toISOString(),
-          lastRunSummary: summary ?? state.policies[idx].lastRunSummary,
-          updatedAt: new Date().toISOString()
-        };
-      }
+    const nowIso = new Date().toISOString();
+    state.runs = [...newRuns, ...state.runs].slice(0, 100);
+    for (const pid of attemptedProfileIds) {
+      state.lastAttemptByProfile[pid] = nowIso;
     }
+    state.autoPrewarm[engine] = {
+      ...state.autoPrewarm[engine],
+      lastSweepAt: nowIso,
+      lastSweepSummary: summary,
+      updatedAt: nowIso
+    };
     await savePrewarmState(state);
     return state;
   });

@@ -1,12 +1,11 @@
+import { randomUUID } from "node:crypto";
 import type {
   CodexModelsCatalogResult,
   EngineType,
   PrewarmConfigState,
-  PrewarmPolicy,
   PrewarmRunEntry,
   ProfileQuotaSnapshot,
-  RunProfilePrewarmInput,
-  UpsertPrewarmPolicyInput
+  UpdateEngineAutoPrewarmInput
 } from "../../src/shared/types.js";
 import { readAntigravityProfileQuota } from "./antigravity-quota.js";
 import { readCodexModelsCatalog, readCodexProfileQuota } from "./codex-quota.js";
@@ -17,20 +16,20 @@ import {
 } from "./prewarm-runner.js";
 import {
   deleteWindowsScheduledTask,
-  syncPolicySystemSchedule
+  isWithinActiveHours,
+  syncEngineAutoPrewarmSchedule
 } from "./prewarm-scheduler.js";
 import {
-  appendPrewarmRuns,
-  DEFAULT_PREWARM_MESSAGE,
-  deletePrewarmPolicyRecord,
   loadPrewarmState,
-  updatePolicySchedulerMetadata,
-  updatePrewarmMasterToggles,
-  upsertPrewarmPolicyRecord
+  recordAutoPrewarmSweep,
+  updateAutoPrewarmSchedulerMetadata,
+  updateEngineAutoPrewarmRecord
 } from "./prewarm-store.js";
 import { findProfile, listProfiles } from "./registry.js";
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+const activeSweeps = new Set<EngineType>();
 
 export async function getProfileQuota(profileId: string): Promise<ProfileQuotaSnapshot> {
   const profile = await findProfile(profileId);
@@ -54,7 +53,6 @@ export async function getAllQuotas(
     return true;
   });
 
-  // Fetch in small concurrent batches (4 at a time) so launching many CLI helpers stays snappy
   const results: ProfileQuotaSnapshot[] = [];
   const batchSize = 4;
   for (let i = 0; i < targets.length; i += batchSize) {
@@ -92,170 +90,228 @@ export async function getPrewarmState(): Promise<PrewarmConfigState> {
   return loadPrewarmState();
 }
 
-function isEngineMasterEnabled(state: PrewarmConfigState, engine: EngineType): boolean {
-  return engine === "codex" ? state.codexPrewarmEnabled : state.antigravityPrewarmEnabled;
-}
-
 export async function syncAllPrewarmSchedules(): Promise<PrewarmConfigState> {
   let state = await loadPrewarmState();
-  for (const policy of state.policies) {
-    const masterEnabled = isEngineMasterEnabled(state, policy.engine);
-    const res = await syncPolicySystemSchedule(policy, masterEnabled);
-    state = await updatePolicySchedulerMetadata(policy.id, {
-      taskName: res.taskName,
-      schedulerState: res.schedulerState,
-      schedulerMessage: res.schedulerMessage
+  // Clean up any legacy v1 per-policy Windows tasks if present
+  for (const legacy of state.policies) {
+    if (legacy.taskName) {
+      await deleteWindowsScheduledTask(legacy.taskName);
+    }
+  }
+  for (const engine of ["codex", "antigravity"] as const) {
+    const syncRes = await syncEngineAutoPrewarmSchedule(state.autoPrewarm[engine]);
+    state = await updateAutoPrewarmSchedulerMetadata(engine, {
+      taskName: syncRes.taskName,
+      schedulerState: syncRes.schedulerState,
+      schedulerMessage: syncRes.schedulerMessage
     });
   }
   return state;
 }
 
-export async function setPrewarmMasterToggles(patch: {
-  codexPrewarmEnabled?: boolean;
-  antigravityPrewarmEnabled?: boolean;
-}): Promise<PrewarmConfigState> {
-  await updatePrewarmMasterToggles(patch);
-  return syncAllPrewarmSchedules();
-}
-
-export async function savePrewarmPolicy(
-  input: UpsertPrewarmPolicyInput
-): Promise<{ state: PrewarmConfigState; policy: PrewarmPolicy }> {
-  const { state: afterSave, policy } = await upsertPrewarmPolicyRecord(input);
-  const masterEnabled = isEngineMasterEnabled(afterSave, policy.engine);
-  const syncRes = await syncPolicySystemSchedule(policy, masterEnabled);
-  const finalState = await updatePolicySchedulerMetadata(policy.id, {
+export async function saveEngineAutoPrewarmConfig(
+  input: UpdateEngineAutoPrewarmInput
+): Promise<PrewarmConfigState> {
+  const { config } = await updateEngineAutoPrewarmRecord(input);
+  const syncRes = await syncEngineAutoPrewarmSchedule(config);
+  return updateAutoPrewarmSchedulerMetadata(input.engine, {
     taskName: syncRes.taskName,
     schedulerState: syncRes.schedulerState,
     schedulerMessage: syncRes.schedulerMessage
   });
-  const updatedPolicy = finalState.policies.find((p) => p.id === policy.id) ?? policy;
-  return { state: finalState, policy: updatedPolicy };
 }
 
-export async function removePrewarmPolicy(policyId: string): Promise<PrewarmConfigState> {
-  const { state, removed } = await deletePrewarmPolicyRecord(policyId);
-  if (removed?.taskName) {
-    await deleteWindowsScheduledTask(removed.taskName);
-  }
-  return state;
-}
-
-export async function executePrewarmPolicy(
-  policyId: string,
-  options: { respectMasterToggle?: boolean; deps?: PrewarmRunnerDeps } = {}
-): Promise<{ state: PrewarmConfigState; runs: PrewarmRunEntry[] }> {
-  const state = await loadPrewarmState();
-  const policy = state.policies.find((p) => p.id === policyId);
-  if (!policy) {
-    throw new Error(`未找到预热策略：${policyId}`);
-  }
-
-  const respectMaster = options.respectMasterToggle !== false;
-  const masterEnabled = isEngineMasterEnabled(state, policy.engine);
-  if (respectMaster && (!masterEnabled || !policy.enabled)) {
-    return { state, runs: [] };
-  }
-
-  const sleep = options.deps?.sleep ?? defaultSleep;
-  const runs: PrewarmRunEntry[] = [];
-
-  for (let i = 0; i < policy.profileIds.length; i++) {
-    const profileId = policy.profileIds[i];
-    const profile = await findProfile(profileId);
-    if (!profile || profile.status !== "active" || profile.engine !== policy.engine) {
-      continue;
-    }
-
-    if (policy.engine === "codex") {
-      const { run } = await runCodexProfilePrewarm(profile, policy, options.deps);
-      runs.push(run);
-    } else {
-      const { runs: groupRuns } = await runAntigravityProfilePrewarm(
-        profile,
-        policy,
-        options.deps
-      );
-      runs.push(...groupRuns);
-    }
-
-    if (i < policy.profileIds.length - 1 && policy.staggerSeconds > 0) {
-      await sleep(policy.staggerSeconds * 1000);
-    }
-  }
-
-  const sentCount = runs.filter((r) => r.outcome === "sent").length;
-  const skipCount = runs.filter((r) => r.outcome.startsWith("skipped_")).length;
-  const failCount = runs.filter((r) => r.outcome === "failed").length;
-  const summary = `完成：激活 ${sentCount} · 跳过 ${skipCount} · 失败 ${failCount}`;
-
-  let nextState = await appendPrewarmRuns(policy.id, runs, summary);
-
-  // One-time policy disables itself and removes its scheduled task after running
-  if (policy.scheduleMode === "once") {
-    if (policy.taskName) {
-      await deleteWindowsScheduledTask(policy.taskName);
-    }
-    nextState = await updatePolicySchedulerMetadata(policy.id, {
-      taskName: policy.taskName,
-      enabled: false,
-      schedulerState: "unscheduled",
-      schedulerMessage: "单次预热已执行完毕并清理计划任务。"
-    });
-  }
-
-  return { state: nextState, runs };
-}
-
-export async function executeSingleProfilePrewarm(
-  input: RunProfilePrewarmInput,
-  deps: PrewarmRunnerDeps = {}
+/**
+ * Automatic 5h window keep-alive sweep for an engine.
+ * Scans all active profiles, skips already-active / non-5h / weekly-exhausted / cooldown accounts,
+ * and activates ONLY stalled 5h windows with minimal token usage and zero chat-history clutter.
+ */
+export async function runEngineAutoPrewarmSweep(
+  engine: EngineType,
+  options: {
+    ignoreEnabledFlag?: boolean;
+    ignoreActiveHours?: boolean;
+    ignoreCooldown?: boolean;
+    now?: Date;
+    deps?: PrewarmRunnerDeps;
+  } = {}
 ): Promise<{
   state: PrewarmConfigState;
   runs: PrewarmRunEntry[];
-  latestQuota: ProfileQuotaSnapshot;
+  quotas: ProfileQuotaSnapshot[];
 }> {
-  const profile = await findProfile(input.profileId);
-  if (!profile || profile.status !== "active") {
-    throw new Error(`未找到可用配置：${input.profileId}`);
+  if (activeSweeps.has(engine)) {
+    const [state, quotas] = await Promise.all([loadPrewarmState(), getAllQuotas({ engine })]);
+    return { state, runs: [], quotas };
   }
 
-  if (profile.engine === "codex") {
-    const catalog = await listCodexAvailableModels(profile.id);
-    const { run, latestQuota } = await runCodexProfilePrewarm(
-      profile,
-      {
-        id: "manual",
-        name: "手动即时预热",
-        model: input.model?.trim() || catalog.recommendedModel,
-        reasoningEffort: input.reasoningEffort ?? "low",
-        message: input.message?.trim() || DEFAULT_PREWARM_MESSAGE,
-        skipIfActive: input.skipIfActive ?? true,
-        compactSystemPrompt: Boolean(input.compactSystemPrompt)
-      },
-      deps
+  activeSweeps.add(engine);
+  try {
+    const now = options.now ?? new Date();
+    const state = await loadPrewarmState();
+    const config = state.autoPrewarm[engine];
+
+    if (!options.ignoreEnabledFlag && !config.enabled) {
+      const quotas = await getAllQuotas({ engine });
+      return { state, runs: [], quotas };
+    }
+
+    if (!options.ignoreActiveHours && !isWithinActiveHours(config, now)) {
+      const quotas = await getAllQuotas({ engine });
+      return { state, runs: [], quotas };
+    }
+
+    const profiles = (await listProfiles(false)).filter((p) => p.engine === engine);
+    const readQuota = (p: (typeof profiles)[number]) =>
+      engine === "codex"
+        ? (options.deps?.readCodexQuota ?? readCodexProfileQuota)(p)
+        : (options.deps?.readAgyQuota ?? readAntigravityProfileQuota)(p);
+
+    const initialQuotas = await Promise.all(profiles.map((p) => readQuota(p)));
+    const latestQuotaMap = new Map<string, ProfileQuotaSnapshot>();
+    for (const q of initialQuotas) {
+      latestQuotaMap.set(q.profileId, q);
+    }
+
+    const sleep = options.deps?.sleep ?? defaultSleep;
+    const runs: PrewarmRunEntry[] = [];
+    const attemptedIds: string[] = [];
+    const cooldownMs = Math.max(5, config.cooldownMinutes) * 60_000;
+
+    // Identify ONLY profiles whose 5h window is currently stalled / idle
+    const stalledProfiles = profiles.filter((p) => {
+      const q = latestQuotaMap.get(p.id);
+      if (!q || !q.available || !q.supportsFiveHourPrewarm) return false;
+      if (q.hasActiveFiveHourWindow) return false;
+      if (q.ordinaryUsageAllowed === false) return false;
+      const weekly = q.windows.find((w) => w.kind === "weekly");
+      if (weekly && weekly.remainingPercent !== null && weekly.remainingPercent <= 0) return false;
+      return true;
+    });
+
+    for (let i = 0; i < stalledProfiles.length; i++) {
+      const profile = stalledProfiles[i];
+      const lastAttemptIso = state.lastAttemptByProfile[profile.id];
+      if (!options.ignoreCooldown && lastAttemptIso) {
+        const elapsed = now.getTime() - Date.parse(lastAttemptIso);
+        if (Number.isFinite(elapsed) && elapsed >= 0 && elapsed < cooldownMs) {
+          runs.push({
+            id: randomUUID(),
+            policyId: `auto-${engine}`,
+            policyName: "自动防 5h 停滞",
+            profileId: profile.id,
+            profileName: profile.name,
+            engine,
+            groupId: engine === "codex" ? "codex" : config.antigravityGroups[0] ?? "gemini",
+            model: config.model,
+            startedAt: now.toISOString(),
+            finishedAt: new Date().toISOString(),
+            outcome: "skipped_cooldown",
+            message: `距上次自动尝试不足 ${config.cooldownMinutes} 分钟，冷却保护中。`
+          });
+          continue;
+        }
+      }
+
+      attemptedIds.push(profile.id);
+      if (engine === "codex") {
+        const { run, latestQuota } = await runCodexProfilePrewarm(
+          profile,
+          {
+            id: "auto-codex",
+            name: "自动防 5h 停滞",
+            model: config.model || "gpt-6-luna",
+            reasoningEffort: config.reasoningEffort,
+            message: config.message,
+            skipIfActive: true,
+            compactSystemPrompt: config.compactSystemPrompt
+          },
+          options.deps
+        );
+        runs.push(run);
+        latestQuotaMap.set(profile.id, latestQuota);
+      } else {
+        const { runs: agyRuns, latestQuota } = await runAntigravityProfilePrewarm(
+          profile,
+          {
+            id: "auto-antigravity",
+            name: "自动防 5h 停滞",
+            reasoningEffort: config.reasoningEffort,
+            message: config.message,
+            skipIfActive: true,
+            antigravityGroups: config.antigravityGroups,
+            antigravityModels: config.antigravityModels,
+            autoCleanSession: config.autoCleanSession
+          },
+          options.deps
+        );
+        runs.push(...agyRuns);
+        latestQuotaMap.set(profile.id, latestQuota);
+      }
+
+      if (i < stalledProfiles.length - 1 && config.staggerSeconds > 0) {
+        await sleep(config.staggerSeconds * 1000);
+      }
+    }
+
+    const sentCount = runs.filter((r) => r.outcome === "sent").length;
+    const failCount = runs.filter((r) => r.outcome === "failed").length;
+    const summary =
+      stalledProfiles.length === 0
+        ? "全部 5h 账号均在计时中，无需预热"
+        : `自动激活 ${sentCount} 个空闲账号${failCount > 0 ? ` · 失败 ${failCount}` : ""}`;
+
+    const nextState = await recordAutoPrewarmSweep(
+      engine,
+      runs.filter((r) => r.outcome === "sent" || r.outcome === "failed"),
+      summary,
+      attemptedIds
     );
-    const state = await appendPrewarmRuns(null, [run]);
-    return { state, runs: [run], latestQuota };
+
+    return {
+      state: nextState,
+      runs,
+      quotas: profiles.map((p) => latestQuotaMap.get(p.id)!).filter(Boolean)
+    };
+  } finally {
+    activeSweeps.delete(engine);
+  }
+}
+
+export async function runAutoPrewarmSweepAllOrSingle(
+  engine?: EngineType
+): Promise<{
+  state: PrewarmConfigState;
+  runs: PrewarmRunEntry[];
+  quotas: ProfileQuotaSnapshot[];
+}> {
+  if (engine) {
+    const res = await runEngineAutoPrewarmSweep(engine, {
+      ignoreEnabledFlag: true,
+      ignoreActiveHours: true,
+      ignoreCooldown: true
+    });
+    const allQuotas = await getAllQuotas();
+    return { state: res.state, runs: res.runs, quotas: allQuotas };
   }
 
-  const { runs, latestQuota } = await runAntigravityProfilePrewarm(
-    profile,
-    {
-      id: "manual",
-      name: "手动即时预热",
-      reasoningEffort: input.reasoningEffort ?? "low",
-      message: input.message?.trim() || DEFAULT_PREWARM_MESSAGE,
-      skipIfActive: input.skipIfActive ?? true,
-      antigravityGroups: input.antigravityGroups?.length ? input.antigravityGroups : ["gemini"],
-      antigravityModels: input.antigravityModels ?? {
-        gemini: "gemini-helium-low",
-        claude_gpt: "claude-sonnet-5.5"
-      },
-      autoCleanSession: input.autoCleanSession !== false
-    },
-    deps
-  );
-  const state = await appendPrewarmRuns(null, runs);
-  return { state, runs, latestQuota };
+  const currentState = await loadPrewarmState();
+  const enginesToRun: EngineType[] = [];
+  if (currentState.autoPrewarm.codex.enabled) enginesToRun.push("codex");
+  if (currentState.autoPrewarm.antigravity.enabled) enginesToRun.push("antigravity");
+  if (enginesToRun.length === 0) enginesToRun.push("codex");
+
+  const allRuns: PrewarmRunEntry[] = [];
+  let latestState = currentState;
+  for (const eng of enginesToRun) {
+    const res = await runEngineAutoPrewarmSweep(eng, {
+      ignoreEnabledFlag: true,
+      ignoreActiveHours: true,
+      ignoreCooldown: true
+    });
+    latestState = res.state;
+    allRuns.push(...res.runs);
+  }
+  const quotas = await getAllQuotas();
+  return { state: latestState, runs: allRuns, quotas };
 }

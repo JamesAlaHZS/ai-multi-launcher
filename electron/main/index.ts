@@ -44,15 +44,13 @@ import {
   stopAllHansMonitors
 } from "./antigravity-hans.js";
 import {
-  executePrewarmPolicy,
-  executeSingleProfilePrewarm,
   getAllQuotas,
   getPrewarmState,
   getProfileQuota,
   listCodexAvailableModels,
-  removePrewarmPolicy,
-  savePrewarmPolicy,
-  setPrewarmMasterToggles,
+  runAutoPrewarmSweepAllOrSingle,
+  runEngineAutoPrewarmSweep,
+  saveEngineAutoPrewarmConfig,
   syncAllPrewarmSchedules
 } from "./quota-prewarm-service.js";
 import { stopProfileProcesses } from "./runtime.js";
@@ -65,18 +63,20 @@ function parseOpenProfileArg(argv: string[]): string | null {
   return found ? found.slice("--open-profile=".length).trim() || null : null;
 }
 
-function parseRunPrewarmArg(argv: string[]): string | null {
-  const found = argv.find((arg) => arg.startsWith("--run-prewarm="));
-  return found ? found.slice("--run-prewarm=".length).trim() || null : null;
+function parseRunAutoPrewarmArg(argv: string[]): EngineType | null {
+  const found = argv.find((arg) => arg.startsWith("--run-auto-prewarm="));
+  if (!found) return null;
+  const val = found.slice("--run-auto-prewarm=".length).trim().toLowerCase();
+  return val === "codex" || val === "antigravity" ? val : null;
 }
 
 const initialOpenProfileId = parseOpenProfileArg(process.argv);
-const runPrewarmPolicyId = parseRunPrewarmArg(process.argv);
+const runAutoPrewarmEngine = parseRunAutoPrewarmArg(process.argv);
 const elevatedAntigravityAction = process.platform === "win32" && app.isPackaged
   ? parseElevatedAntigravityArg(process.argv)
   : null;
 
-if (!elevatedAntigravityAction && !runPrewarmPolicyId && !app.requestSingleInstanceLock()) {
+if (!elevatedAntigravityAction && !runAutoPrewarmEngine && !app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
 }
@@ -241,17 +241,12 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle("prewarm:get-state", () => getPrewarmState());
-  ipcMain.handle(
-    "prewarm:update-toggles",
-    (_e, patch: { codexPrewarmEnabled?: boolean; antigravityPrewarmEnabled?: boolean }) =>
-      setPrewarmMasterToggles(patch)
+  ipcMain.handle("prewarm:update-auto-config", (_e, input) =>
+    saveEngineAutoPrewarmConfig(input)
   );
-  ipcMain.handle("prewarm:upsert-policy", (_e, input) => savePrewarmPolicy(input));
-  ipcMain.handle("prewarm:delete-policy", (_e, policyId: string) => removePrewarmPolicy(policyId));
-  ipcMain.handle("prewarm:run-policy", (_e, policyId: string) =>
-    executePrewarmPolicy(policyId, { respectMasterToggle: false })
+  ipcMain.handle("prewarm:run-auto-sweep", (_e, engine?: EngineType) =>
+    runAutoPrewarmSweepAllOrSingle(engine)
   );
-  ipcMain.handle("prewarm:run-profile", (_e, input) => executeSingleProfilePrewarm(input));
   ipcMain.handle("prewarm:sync-schedules", () => syncAllPrewarmSchedules());
 }
 
@@ -276,11 +271,9 @@ app.on("second-instance", (_event, argv) => {
 });
 
 app.whenReady().then(async () => {
-  if (runPrewarmPolicyId) {
+  if (runAutoPrewarmEngine) {
     try {
-      const result = await executePrewarmPolicy(runPrewarmPolicyId, {
-        respectMasterToggle: true
-      });
+      const result = await runEngineAutoPrewarmSweep(runAutoPrewarmEngine);
       const failed = result.runs.some((r) => r.outcome === "failed");
       app.exit(failed ? 1 : 0);
     } catch {

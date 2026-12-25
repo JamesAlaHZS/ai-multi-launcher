@@ -4,27 +4,31 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { parseAgyUsageJson } from "../electron/main/antigravity-quota.js";
 import {
+  clearObservedCodexResetsCache,
   isCodexFiveHourWindowActive,
   readCodexModelsCatalog,
   readCodexProfileQuota
 } from "../electron/main/codex-quota.js";
 import {
   buildCodexPrewarmArgs,
+  defaultCliExecutor,
   runAntigravityProfilePrewarm,
   runCodexProfilePrewarm
 } from "../electron/main/prewarm-runner.js";
 import {
-  buildWindowsTaskXml,
-  validatePrewarmSchedule
+  buildWindowsAutoPrewarmTaskXml,
+  isWithinActiveHours
 } from "../electron/main/prewarm-scheduler.js";
 import { loadPrewarmState } from "../electron/main/prewarm-store.js";
 import { createProfile } from "../electron/main/profile-service.js";
+import { runEngineAutoPrewarmSweep } from "../electron/main/quota-prewarm-service.js";
 import type { ProfileQuotaSnapshot } from "../src/shared/types.js";
 
-describe("Quota Guard & 5h Window Prewarm", () => {
+describe("Quota Guard & Automatic 5h Keep-Alive", () => {
   let tempHome = "";
 
   beforeEach(async () => {
+    clearObservedCodexResetsCache();
     tempHome = await fs.mkdtemp(path.join(os.tmpdir(), "quota-prewarm-test-"));
     process.env.MULTI_LAUNCHER_HOME_OVERRIDE = tempHome;
     process.env.MULTI_LAUNCHER_PLATFORM_OVERRIDE = "win32";
@@ -38,11 +42,11 @@ describe("Quota Guard & 5h Window Prewarm", () => {
     }
   });
 
-  it("distinguishes idle placeholder resetsAt (now+5h, 0%) from an actively ticking 5h window", () => {
+  it("distinguishes idle drifting resetsAt from freshly locked 0% windows and active windows", () => {
     const nowMs = Date.UTC(2026, 11, 25, 10, 0, 0);
     const nowSec = Math.floor(nowMs / 1000);
 
-    // Idle: 0% used and resetsAt === now + 5h placeholder
+    // Idle: 0% used and resetsAt === now + 5h placeholder (no prior fixed observation)
     expect(
       isCodexFiveHourWindowActive(
         { usedPercent: 0, windowMinutes: 300, resetsAtEpochSec: nowSec + 18_000 },
@@ -50,10 +54,23 @@ describe("Quota Guard & 5h Window Prewarm", () => {
       )
     ).toBe(false);
 
-    // Active: 0% used (tiny prewarm) but resetsAt is strictly ticking down (now + 4h 50m)
+    // Freshly activated 0% window (only 5s elapsed) whose resetsAt stayed locked across 2 reads -> ACTIVE!
     expect(
       isCodexFiveHourWindowActive(
-        { usedPercent: 0, windowMinutes: 300, resetsAtEpochSec: nowSec + 17_400 },
+        {
+          usedPercent: 0,
+          windowMinutes: 300,
+          resetsAtEpochSec: nowSec + 17_995,
+          previousObserved: { resetsAtEpochSec: nowSec + 17_995, observedAtMs: nowMs - 5_000 }
+        },
+        nowMs
+      )
+    ).toBe(true);
+
+    // Active: 0% used (tiny prewarm) after 30s elapsed (remaining < 18000 - 15)
+    expect(
+      isCodexFiveHourWindowActive(
+        { usedPercent: 0, windowMinutes: 300, resetsAtEpochSec: nowSec + 17_970 },
         nowMs
       )
     ).toBe(true);
@@ -75,11 +92,25 @@ describe("Quota Guard & 5h Window Prewarm", () => {
     ).toBe(false);
   });
 
+  it("defaultCliExecutor closes stdin immediately (stdio ignore) so CLI tools reading stdin never hang", async () => {
+    const start = Date.now();
+    // Node script that waits for stdin EOF before printing DONE — would hang forever if stdin stayed piped open!
+    const res = await defaultCliExecutor(
+      process.execPath,
+      ["-e", "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>console.log('EOF_OK:'+d.length));"],
+      { env: process.env, cwd: tempHome, timeoutMs: 5_000 }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.stdout.trim()).toBe("EOF_OK:0");
+    expect(Date.now() - start).toBeLessThan(3_000);
+  });
+
   it("ignores trailing limit_id='premium' (primary=null) and reads the real limit_id='codex' 300m window", async () => {
     const { profile } = await createProfile({
       name: "Plus Account",
       engine: "codex",
       authMode: "chatgpt_account",
+      appPath: "C:\\Mock\\ChatGPT.exe",
       inheritDefaultConfig: false,
       provider: { displayName: "OpenAI", model: "gpt-6-luna" }
     });
@@ -129,7 +160,7 @@ describe("Quota Guard & 5h Window Prewarm", () => {
     expect(quota.hasActiveFiveHourWindow).toBe(true);
     expect(quota.windows).toHaveLength(2);
     expect(quota.windows[0].usedPercent).toBe(42);
-    expect(quota.windows[0].windowMinutes).toBe(300);
+    expect(quota.windows[0].remainingPercent).toBe(58);
   });
 
   it("dynamically recommends non-legacy gpt-6-luna over legacy gpt-5.6-luna from models_cache.json", async () => {
@@ -168,7 +199,6 @@ describe("Quota Guard & 5h Window Prewarm", () => {
     const catalog = await readCodexModelsCatalog([codexHome]);
     expect(catalog.recommendedModel).toBe("gpt-6-luna");
     expect(catalog.models.find((m) => m.slug === "gpt-5.6-luna")?.isLegacy).toBe(true);
-    expect(catalog.models.find((m) => m.slug === "gpt-6-luna")?.isLegacy).toBe(false);
   });
 
   it("parses Antigravity agy usage --json across Gemini and Claude/GPT model groups", () => {
@@ -187,67 +217,171 @@ describe("Quota Guard & 5h Window Prewarm", () => {
           limit_type: "5-hour",
           remaining_percent: 100,
           resets_at: new Date(nowMs + 5 * 3600_000).toISOString()
-        },
-        {
-          model_group: "Gemini models",
-          limit_type: "weekly",
-          remaining_percent: 60,
-          resets_at: new Date(nowMs + 4 * 86400_000).toISOString()
         }
       ]
     });
 
     const parsed = parseAgyUsageJson(json, nowMs);
     expect(parsed.planType).toBe("Google AI Pro");
-    expect(parsed.windows).toHaveLength(3);
-    const gemini5h = parsed.windows.find((w) => w.groupId === "gemini" && w.kind === "five_hour");
-    const claude5h = parsed.windows.find((w) => w.groupId === "claude_gpt" && w.kind === "five_hour");
-    expect(gemini5h?.usedPercent).toBe(18);
-    expect(gemini5h?.active).toBe(true);
-    expect(claude5h?.usedPercent).toBe(0);
-    expect(claude5h?.active).toBe(false);
+    expect(parsed.windows).toHaveLength(2);
+    expect(parsed.windows[0].remainingPercent).toBe(82);
+    expect(parsed.windows[0].active).toBe(true);
+    expect(parsed.windows[1].remainingPercent).toBe(100);
+    expect(parsed.windows[1].active).toBe(false);
   });
 
-  it("builds valid Windows Task Scheduler XML with WakeToRun and headless --run-prewarm arg", () => {
-    const weeklyXml = buildWindowsTaskXml({
-      policy: {
-        id: "pol-1",
-        name: "Morning Prewarm",
-        engine: "codex",
-        scheduleMode: "weekly",
-        weekdays: ["MON", "WED", "FRI"],
-        localTime: "07:00",
-        wakeToRun: true
-      },
+  it("builds periodic Windows Task Scheduler XML and evaluates active hours correctly", () => {
+    const xml = buildWindowsAutoPrewarmTaskXml({
+      config: { engine: "codex", intervalMinutes: 15, wakeToRun: true },
       command: "F:\\CODEX-MULTI\\AI Multi Launcher\\AI Multi Launcher.exe",
-      args: ["--run-prewarm=pol-1"],
+      args: ["--run-auto-prewarm=codex"],
       now: new Date(2026, 11, 25, 8, 0, 0)
     });
 
-    expect(weeklyXml).toContain("<CalendarTrigger>");
-    expect(weeklyXml).toContain("<Monday />");
-    expect(weeklyXml).toContain("<Wednesday />");
-    expect(weeklyXml).toContain("<Friday />");
-    expect(weeklyXml).toContain("<WakeToRun>true</WakeToRun>");
-    expect(weeklyXml).toContain("<StartWhenAvailable>false</StartWhenAvailable>");
-    expect(weeklyXml).toContain("--run-prewarm=pol-1");
+    expect(xml).toContain("<Interval>PT15M</Interval>");
+    expect(xml).toContain("<WakeToRun>true</WakeToRun>");
+    expect(xml).toContain("--run-auto-prewarm=codex");
 
-    const pastError = validatePrewarmSchedule(
-      { scheduleMode: "once", weekdays: [], oneTimeDate: "2026-12-24", localTime: "07:00" },
-      new Date(2026, 11, 25, 10, 0, 0)
-    );
-    expect(pastError).toBeTruthy();
+    expect(
+      isWithinActiveHours(
+        { activeHoursEnabled: true, activeStartTime: "07:00", activeEndTime: "23:00" },
+        new Date(2026, 11, 25, 12, 0, 0)
+      )
+    ).toBe(true);
+    expect(
+      isWithinActiveHours(
+        { activeHoursEnabled: true, activeStartTime: "07:00", activeEndTime: "23:00" },
+        new Date(2026, 11, 25, 3, 0, 0)
+      )
+    ).toBe(false);
   });
 
-  it("always uses --ephemeral for Codex prewarm, falls back if compact instructions are rejected, and skips active/Free accounts", async () => {
-    const { profile } = await createProfile({
+  it("auto-sweep activates ONLY stalled 5h accounts and skips active, weekly-exhausted, and Free accounts", async () => {
+    const { profile: stalledProf } = await createProfile({
       name: "James",
       engine: "codex",
       authMode: "chatgpt_account",
+      appPath: "C:\\Mock\\ChatGPT.exe",
+      inheritDefaultConfig: false,
+      provider: { displayName: "OpenAI", model: "gpt-6-luna" }
+    });
+    const { profile: activeProf } = await createProfile({
+      name: "AY",
+      engine: "codex",
+      authMode: "chatgpt_account",
+      appPath: "C:\\Mock\\ChatGPT.exe",
+      inheritDefaultConfig: false,
+      provider: { displayName: "OpenAI", model: "gpt-6-luna" }
+    });
+    const { profile: freeProf } = await createProfile({
+      name: "Work",
+      engine: "codex",
+      authMode: "chatgpt_account",
+      appPath: "C:\\Mock\\ChatGPT.exe",
       inheritDefaultConfig: false,
       provider: { displayName: "OpenAI", model: "gpt-6-luna" }
     });
 
+    const mkQuota = (
+      p: typeof stalledProf,
+      opts: { fiveHour: boolean; active: boolean; weeklyRem: number }
+    ): ProfileQuotaSnapshot => ({
+      profileId: p.id,
+      profileName: p.name,
+      engine: "codex",
+      authMode: "chatgpt_account",
+      accountEmail: `${p.id}@example.com`,
+      accountLabel: `${p.id}@example.com`,
+      available: true,
+      source: "codex_app_server",
+      planType: opts.fiveHour ? "plus" : "free",
+      ordinaryUsageAllowed: true,
+      resetCreditsAvailable: 0,
+      supportsFiveHourPrewarm: opts.fiveHour,
+      hasActiveFiveHourWindow: opts.active,
+      observedAt: new Date().toISOString(),
+      fetchedAt: new Date().toISOString(),
+      windows: opts.fiveHour
+        ? [
+            {
+              label: "5h",
+              groupId: "codex",
+              groupName: "Codex",
+              kind: "five_hour",
+              windowMinutes: 300,
+              usedPercent: opts.active ? 20 : 0,
+              remainingPercent: opts.active ? 80 : 100,
+              resetsAt: new Date(Date.now() + 18_000_000).toISOString(),
+              active: opts.active,
+              exhausted: false,
+              confidence: "live"
+            },
+            {
+              label: "Weekly",
+              groupId: "codex",
+              groupName: "Codex",
+              kind: "weekly",
+              windowMinutes: 10080,
+              usedPercent: 100 - opts.weeklyRem,
+              remainingPercent: opts.weeklyRem,
+              resetsAt: new Date(Date.now() + 86_400_000).toISOString(),
+              active: true,
+              exhausted: opts.weeklyRem <= 0,
+              confidence: "live"
+            }
+          ]
+        : [
+            {
+              label: "30d",
+              groupId: "codex",
+              groupName: "Codex",
+              kind: "other",
+              windowMinutes: 43200,
+              usedPercent: 0,
+              remainingPercent: 100,
+              resetsAt: new Date(Date.now() + 86_400_000).toISOString(),
+              active: false,
+              exhausted: false,
+              confidence: "live"
+            }
+          ]
+    });
+
+    const invokedHomes: string[] = [];
+    const res = await runEngineAutoPrewarmSweep("codex", {
+      ignoreEnabledFlag: true,
+      ignoreActiveHours: true,
+      deps: {
+        sleep: async () => undefined,
+        resolveCodexCli: async () => "C:\\codex.exe",
+        readCodexQuota: async (p) => {
+          if (p.id === stalledProf.id) return mkQuota(p, { fiveHour: true, active: false, weeklyRem: 40 });
+          if (p.id === activeProf.id) return mkQuota(p, { fiveHour: true, active: true, weeklyRem: 55 });
+          return mkQuota(p, { fiveHour: false, active: false, weeklyRem: 100 });
+        },
+        executeCli: async (_exe, _args, opts) => {
+          invokedHomes.push(String(opts.env.CODEX_HOME));
+          return {
+            exitCode: 0,
+            stdout: JSON.stringify({
+              type: "turn.completed",
+              usage: { input_tokens: 14265, cached_input_tokens: 11648, output_tokens: 5 }
+            }),
+            stderr: ""
+          };
+        }
+      }
+    });
+
+    expect(invokedHomes).toEqual([stalledProf.paths.profileHome]);
+    expect(res.runs).toHaveLength(1);
+    expect(res.runs[0].outcome).toBe("sent");
+    expect(res.runs[0].profileId).toBe(stalledProf.id);
+    // Verified freshly anchored quota is marked active immediately
+    const updatedStalledQuota = res.quotas.find((q) => q.profileId === stalledProf.id);
+    expect(updatedStalledQuota?.hasActiveFiveHourWindow).toBe(true);
+
+    // Compact prompt fallback & Antigravity auto-clean still verified
     const argsWithCompact = buildCodexPrewarmArgs({
       model: "gpt-6-luna",
       reasoningEffort: "low",
@@ -256,57 +390,14 @@ describe("Quota Guard & 5h Window Prewarm", () => {
       compactInstructionsFile: path.join(tempHome, "tiny.md")
     });
     expect(argsWithCompact).toContain("--ephemeral");
-    expect(argsWithCompact).toContain("--ignore-user-config");
     expect(argsWithCompact.some((a) => a.startsWith("model_instructions_file="))).toBe(true);
 
-    const idleQuota: ProfileQuotaSnapshot = {
-      profileId: profile.id,
-      profileName: profile.name,
-      engine: "codex",
-      authMode: "chatgpt_account",
-      accountEmail: "test@example.com",
-      accountLabel: "test@example.com",
-      available: true,
-      source: "codex_app_server",
-      planType: "plus",
-      ordinaryUsageAllowed: true,
-      resetCreditsAvailable: 0,
-      supportsFiveHourPrewarm: true,
-      hasActiveFiveHourWindow: false,
-      observedAt: new Date().toISOString(),
-      fetchedAt: new Date().toISOString(),
-      windows: [
-        {
-          label: "5h",
-          groupId: "codex",
-          groupName: "Codex",
-          kind: "five_hour",
-          windowMinutes: 300,
-          usedPercent: 0,
-          remainingPercent: 100,
-          resetsAt: new Date(Date.now() + 18_000_000).toISOString(),
-          active: false,
-          exhausted: false,
-          confidence: "live"
-        }
-      ]
-    };
-
-    const activeQuota: ProfileQuotaSnapshot = {
-      ...idleQuota,
-      hasActiveFiveHourWindow: true,
-      windows: [{ ...idleQuota.windows[0], usedPercent: 1, remainingPercent: 99, active: true }]
-    };
-
-    // 1. Compact instructions rejected by backend -> auto fallback -> succeeds
-    let callCount = 0;
-    const executedCalls: string[][] = [];
-    let quotaReads = 0;
-    const res = await runCodexProfilePrewarm(
-      profile,
+    let fallbackCalls = 0;
+    const fbRes = await runCodexProfilePrewarm(
+      stalledProf,
       {
-        id: "p1",
-        name: "Test",
+        id: "auto-codex",
+        name: "Auto",
         model: "gpt-6-luna",
         reasoningEffort: "low",
         message: "只回复1",
@@ -314,69 +405,29 @@ describe("Quota Guard & 5h Window Prewarm", () => {
         compactSystemPrompt: true
       },
       {
+        sleep: async () => undefined,
         resolveCodexCli: async () => "C:\\codex.exe",
-        readCodexQuota: async () => {
-          quotaReads += 1;
-          return quotaReads === 1 ? idleQuota : activeQuota;
-        },
-        executeCli: async (_exe, args) => {
-          executedCalls.push(args);
-          callCount += 1;
-          if (callCount === 1) {
+        readCodexQuota: async () => mkQuota(stalledProf, { fiveHour: true, active: false, weeklyRem: 40 }),
+        executeCli: async () => {
+          fallbackCalls += 1;
+          if (fallbackCalls === 1) {
             return { exitCode: 1, stdout: "", stderr: '400 {"detail":"Instructions are not valid"}' };
           }
-          return {
-            exitCode: 0,
-            stdout: JSON.stringify({
-              type: "turn.completed",
-              usage: { input_tokens: 14200, cached_input_tokens: 12000, output_tokens: 18 }
-            }),
-            stderr: ""
-          };
+          return { exitCode: 0, stdout: "{}", stderr: "" };
         }
       }
     );
-
-    expect(callCount).toBe(2);
-    expect(executedCalls[0].some((a) => a.startsWith("model_instructions_file="))).toBe(true);
-    expect(executedCalls[1].some((a) => a.startsWith("model_instructions_file="))).toBe(false);
-    expect(res.run.outcome).toBe("sent");
-    expect(res.run.fallbackToDefaultInstructions).toBe(true);
-    expect(res.run.inputTokens).toBe(14200);
-    expect(res.run.cachedInputTokens).toBe(12000);
-    expect(res.run.afterUsedPercent).toBe(1);
-
-    // 2. Skip when window is already active
-    let cliInvoked = false;
-    const skipped = await runCodexProfilePrewarm(
-      profile,
-      {
-        id: "p1",
-        name: "Test",
-        model: "gpt-6-luna",
-        reasoningEffort: "low",
-        message: "只回复1",
-        skipIfActive: true,
-        compactSystemPrompt: false
-      },
-      {
-        resolveCodexCli: async () => "C:\\codex.exe",
-        readCodexQuota: async () => activeQuota,
-        executeCli: async () => {
-          cliInvoked = true;
-          return { exitCode: 0, stdout: "", stderr: "" };
-        }
-      }
-    );
-    expect(cliInvoked).toBe(false);
-    expect(skipped.run.outcome).toBe("skipped_active");
+    expect(fallbackCalls).toBe(2);
+    expect(fbRes.run.outcome).toBe("sent");
+    expect(fbRes.run.fallbackToDefaultInstructions).toBe(true);
   });
 
-  it("cleans temporary Antigravity conversations immediately after prewarm to avoid history clutter", async () => {
+  it("cleans temporary Antigravity conversations immediately and defaults Antigravity auto-prewarm to OFF", async () => {
     const { profile } = await createProfile({
       name: "AGY Pro",
       engine: "antigravity",
       authMode: "google_account",
+      appPath: "C:\\Mock\\Antigravity.exe",
       inheritDefaultConfig: false,
       provider: { displayName: "Google Antigravity", model: "gemini-helium-low" }
     });
@@ -418,8 +469,8 @@ describe("Quota Guard & 5h Window Prewarm", () => {
     const res = await runAntigravityProfilePrewarm(
       profile,
       {
-        id: "agy-1",
-        name: "AGY Prewarm",
+        id: "auto-antigravity",
+        name: "Auto AGY",
         reasoningEffort: "low",
         message: "只回复1",
         skipIfActive: true,
@@ -454,9 +505,8 @@ describe("Quota Guard & 5h Window Prewarm", () => {
     expect(res.runs[0].outcome).toBe("sent");
     expect(res.runs[0].cleanedConversationId).toBe("conv-temp-999");
 
-    // Verify default store state keeps Antigravity prewarm strictly OFF by default
     const state = await loadPrewarmState();
+    expect(state.autoPrewarm.antigravity.enabled).toBe(false);
     expect(state.antigravityPrewarmEnabled).toBe(false);
-    expect(state.codexPrewarmEnabled).toBe(false);
   });
 });

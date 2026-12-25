@@ -41,11 +41,8 @@ const api = {
   getProfileQuota: (profileId) => ipcRenderer.invoke("quota:get-profile", profileId),
   listCodexAvailableModels: (profileId) => ipcRenderer.invoke("quota:codex-models", profileId),
   getPrewarmState: () => ipcRenderer.invoke("prewarm:get-state"),
-  updatePrewarmToggles: (patch) => ipcRenderer.invoke("prewarm:update-toggles", patch),
-  upsertPrewarmPolicy: (input) => ipcRenderer.invoke("prewarm:upsert-policy", input),
-  deletePrewarmPolicy: (policyId) => ipcRenderer.invoke("prewarm:delete-policy", policyId),
-  runPrewarmPolicyNow: (policyId) => ipcRenderer.invoke("prewarm:run-policy", policyId),
-  runPrewarmForProfileNow: (input) => ipcRenderer.invoke("prewarm:run-profile", input),
+  updateAutoPrewarmConfig: (input) => ipcRenderer.invoke("prewarm:update-auto-config", input),
+  runAutoPrewarmSweepNow: (engine) => ipcRenderer.invoke("prewarm:run-auto-sweep", engine),
   syncPrewarmSchedules: () => ipcRenderer.invoke("prewarm:sync-schedules")
 };
 

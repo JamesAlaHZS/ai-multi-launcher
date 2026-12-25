@@ -3,21 +3,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { PrewarmPolicy, PrewarmWeekday } from "../../src/shared/types.js";
+import type { EngineAutoPrewarmConfig, EngineType } from "../../src/shared/types.js";
 import { managerLaunchCommand } from "./launcher.js";
 import { APP_NAME, getRuntimePlatform } from "./paths.js";
 
 const execFileAsync = promisify(execFile);
-
-const WEEKDAY_XML_TAG: Record<PrewarmWeekday, string> = {
-  MON: "Monday",
-  TUE: "Tuesday",
-  WED: "Wednesday",
-  THU: "Thursday",
-  FRI: "Friday",
-  SAT: "Saturday",
-  SUN: "Sunday"
-};
 
 function escapeXml(value: string): string {
   return value
@@ -34,85 +24,60 @@ function quoteWinArg(value: string): string {
   return `"${value.replace(/"/g, '\\"')}"`;
 }
 
-function formatLocalDateYmd(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+function formatLocalDateTimeIso(date: Date): string {
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, "0");
+  const d = String(date.getDate()).padStart(2, "0");
+  const hh = String(date.getHours()).padStart(2, "0");
+  const mm = String(date.getMinutes()).padStart(2, "0");
+  return `${y}-${m}-${d}T${hh}:${mm}:00`;
 }
 
-export function buildPrewarmTaskName(policyId: string): string {
-  const safe = policyId.replace(/[^a-zA-Z0-9_-]+/g, "_").slice(0, 48);
-  return `AIMultiLauncher-Prewarm-${safe}`;
+export function buildAutoPrewarmTaskName(engine: EngineType): string {
+  return `AIMultiLauncher-AutoPrewarm-${engine}`;
 }
 
-export function validatePrewarmSchedule(
-  policy: Pick<PrewarmPolicy, "scheduleMode" | "weekdays" | "oneTimeDate" | "localTime">,
+export function isWithinActiveHours(
+  config: Pick<EngineAutoPrewarmConfig, "activeHoursEnabled" | "activeStartTime" | "activeEndTime">,
   now = new Date()
-): string | null {
-  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(policy.localTime)) {
-    return "时间格式必须为 24 小时制 HH:mm（例如 07:00）。";
+): boolean {
+  if (!config.activeHoursEnabled) {
+    return true;
   }
-  if (policy.scheduleMode === "weekly") {
-    if (!policy.weekdays || policy.weekdays.length === 0) {
-      return "每周重复模式至少需要选择一天。";
-    }
-    return null;
+  const parseMins = (hhmm: string): number | null => {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(hhmm.trim());
+    if (!match) return null;
+    return Number(match[1]) * 60 + Number(match[2]);
+  };
+  const start = parseMins(config.activeStartTime);
+  const end = parseMins(config.activeEndTime);
+  if (start === null || end === null || start === end) {
+    return true;
   }
-  if (!policy.oneTimeDate || !/^\d{4}-\d{2}-\d{2}$/.test(policy.oneTimeDate)) {
-    return "单次预热必须选择有效日期（YYYY-MM-DD）。";
+  const cur = now.getHours() * 60 + now.getMinutes();
+  if (start < end) {
+    return cur >= start && cur <= end;
   }
-  const [y, m, d] = policy.oneTimeDate.split("-").map(Number);
-  const [hh, mm] = policy.localTime.split(":").map(Number);
-  const target = new Date(y, m - 1, d, hh, mm, 0, 0);
-  if (Number.isNaN(target.getTime()) || target.getFullYear() !== y || target.getMonth() !== m - 1 || target.getDate() !== d) {
-    return "所选单次日期无效。";
-  }
-  if (target.getTime() <= now.getTime() + 60_000) {
-    return "单次预热时间必须至少晚于当前时间 1 分钟。";
-  }
-  return null;
+  // Overnight window (e.g. 22:00 -> 06:00)
+  return cur >= start || cur <= end;
 }
 
-export function buildWindowsTaskXml(options: {
-  policy: Pick<
-    PrewarmPolicy,
-    "id" | "name" | "engine" | "scheduleMode" | "weekdays" | "oneTimeDate" | "localTime" | "wakeToRun"
-  >;
+/**
+ * Generates Windows Task Scheduler 1.2 XML for a repeating keep-alive sweep
+ * that detects stalled 5-hour windows and activates them even when the manager is closed.
+ */
+export function buildWindowsAutoPrewarmTaskXml(options: {
+  config: Pick<EngineAutoPrewarmConfig, "engine" | "intervalMinutes" | "wakeToRun">;
   command: string;
   args: string[];
   now?: Date;
 }): string {
-  const { policy, command, args } = options;
-  const now = options.now ?? new Date();
-  const boundaryDate =
-    policy.scheduleMode === "once" && policy.oneTimeDate
-      ? policy.oneTimeDate
-      : formatLocalDateYmd(now);
-  const startBoundary = `${boundaryDate}T${policy.localTime}:00`;
-
-  const triggerXml =
-    policy.scheduleMode === "once"
-      ? `    <TimeTrigger>
-      <StartBoundary>${escapeXml(startBoundary)}</StartBoundary>
-      <Enabled>true</Enabled>
-    </TimeTrigger>`
-      : `    <CalendarTrigger>
-      <StartBoundary>${escapeXml(startBoundary)}</StartBoundary>
-      <Enabled>true</Enabled>
-      <ScheduleByWeek>
-        <DaysOfWeek>
-${policy.weekdays
-  .filter((d) => Boolean(WEEKDAY_XML_TAG[d]))
-  .map((d) => `          <${WEEKDAY_XML_TAG[d]} />`)
-  .join("\n")}
-        </DaysOfWeek>
-        <WeeksInterval>1</WeeksInterval>
-      </ScheduleByWeek>
-    </CalendarTrigger>`;
-
+  const { config, command, args } = options;
+  const startBoundary = formatLocalDateTimeIso(
+    new Date((options.now ?? new Date()).getTime() + 60_000)
+  );
   const joinedArgs = args.map(quoteWinArg).join(" ");
-  const description = `${APP_NAME} 5h window prewarm (${policy.engine}): ${policy.name}`;
+  const description = `${APP_NAME} automatic 5h window keep-alive (${config.engine}, every ${config.intervalMinutes}m)`;
 
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
@@ -120,7 +85,14 @@ ${policy.weekdays
     <Description>${escapeXml(description)}</Description>
   </RegistrationInfo>
   <Triggers>
-${triggerXml}
+    <TimeTrigger>
+      <Repetition>
+        <Interval>PT${config.intervalMinutes}M</Interval>
+        <StopAtDurationEnd>false</StopAtDurationEnd>
+      </Repetition>
+      <StartBoundary>${escapeXml(startBoundary)}</StartBoundary>
+      <Enabled>true</Enabled>
+    </TimeTrigger>
   </Triggers>
   <Principals>
     <Principal id="Author">
@@ -133,7 +105,7 @@ ${triggerXml}
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
-    <StartWhenAvailable>false</StartWhenAvailable>
+    <StartWhenAvailable>true</StartWhenAvailable>
     <RunOnlyIfNetworkAvailable>true</RunOnlyIfNetworkAvailable>
     <IdleSettings>
       <StopOnIdleEnd>false</StopOnIdleEnd>
@@ -143,8 +115,8 @@ ${triggerXml}
     <Enabled>true</Enabled>
     <Hidden>false</Hidden>
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
-    <WakeToRun>${policy.wakeToRun ? "true" : "false"}</WakeToRun>
-    <ExecutionTimeLimit>PT30M</ExecutionTimeLimit>
+    <WakeToRun>${config.wakeToRun ? "true" : "false"}</WakeToRun>
+    <ExecutionTimeLimit>PT15M</ExecutionTimeLimit>
     <Priority>7</Priority>
   </Settings>
   <Actions Context="Author">
@@ -174,34 +146,17 @@ export async function deleteWindowsScheduledTask(taskName: string): Promise<void
   }).catch(() => undefined);
 }
 
-export async function syncPolicySystemSchedule(
-  policy: PrewarmPolicy,
-  engineMasterEnabled: boolean
+export async function syncEngineAutoPrewarmSchedule(
+  config: EngineAutoPrewarmConfig
 ): Promise<ScheduleSyncResult> {
-  const taskName = policy.taskName || buildPrewarmTaskName(policy.id);
+  const taskName = config.taskName || buildAutoPrewarmTaskName(config.engine);
 
-  if (!engineMasterEnabled || !policy.enabled || policy.profileIds.length === 0) {
+  if (!config.enabled) {
     await deleteWindowsScheduledTask(taskName);
-    const reason = !engineMasterEnabled
-      ? policy.engine === "antigravity"
-        ? "Antigravity 预热总开关已关闭，系统计划任务已移除。"
-        : "Codex 预热总开关已关闭，系统计划任务已移除。"
-      : !policy.enabled
-        ? "该预热规则已暂停，系统计划任务已移除。"
-        : "尚未勾选目标账号，未创建计划任务。";
     return {
       taskName,
       schedulerState: "unscheduled",
-      schedulerMessage: reason
-    };
-  }
-
-  const validationError = validatePrewarmSchedule(policy);
-  if (validationError) {
-    return {
-      taskName,
-      schedulerState: "error",
-      schedulerMessage: validationError
+      schedulerMessage: "自动预热已关闭，后台巡检任务已移除。"
     };
   }
 
@@ -209,24 +164,23 @@ export async function syncPolicySystemSchedule(
     return {
       taskName,
       schedulerState: "error",
-      schedulerMessage: "当前系统暂不支持 Windows 计划任务，请手动点击「立即预热」或配置系统 cron/launchd。"
+      schedulerMessage: "当前系统暂不支持 Windows 计划任务，应用开启时将通过内置定时器自动巡检。"
     };
   }
 
   const manager = managerLaunchCommand();
-  const xml = buildWindowsTaskXml({
-    policy,
+  const xml = buildWindowsAutoPrewarmTaskXml({
+    config,
     command: manager.executablePath,
-    args: [...manager.args, `--run-prewarm=${policy.id}`]
+    args: [...manager.args, `--run-auto-prewarm=${config.engine}`]
   });
 
   const tmpXml = path.join(
     os.tmpdir(),
-    `ai-multi-launcher-task-${policy.id.replace(/[^a-zA-Z0-9_-]+/g, "_")}-${Date.now()}.xml`
+    `ai-multi-launcher-autoprewarm-${config.engine}-${Date.now()}.xml`
   );
 
   try {
-    // Windows Task Scheduler XML expects UTF-16LE with BOM
     const bom = Buffer.from([0xff, 0xfe]);
     const body = Buffer.from(xml, "utf16le");
     await fs.writeFile(tmpXml, Buffer.concat([bom, body]));
@@ -237,14 +191,13 @@ export async function syncPolicySystemSchedule(
       windowsHide: true
     });
 
-    const schedDesc =
-      policy.scheduleMode === "once"
-        ? `单次 ${policy.oneTimeDate} ${policy.localTime}`
-        : `每周 ${policy.weekdays.join(",")} ${policy.localTime}`;
+    const hoursText = config.activeHoursEnabled
+      ? `${config.activeStartTime}–${config.activeEndTime}`
+      : "全天 24h";
     return {
       taskName,
       schedulerState: "scheduled",
-      schedulerMessage: `已注册 Windows 计划任务（${schedDesc}${policy.wakeToRun ? " · 允许唤醒睡眠" : ""}）`
+      schedulerMessage: `后台自动巡检已生效：每 ${config.intervalMinutes} 分钟检查一次（${hoursText}${config.wakeToRun ? " · 允许唤醒睡眠" : ""}）`
     };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

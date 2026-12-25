@@ -51,15 +51,39 @@ interface RawAppServerRateLimitsResponse {
 }
 
 /**
+ * In-memory observation cache per profile so we can immediately distinguish a locked
+ * `resetsAt` (stays fixed across reads) from a drifting idle placeholder (`now + 5h`).
+ */
+const observedFiveHourResets = new Map<string, { resetsAtEpochSec: number; observedAtMs: number }>();
+
+export function markCodexProfileWindowAnchored(
+  profileId: string,
+  resetsAtEpochSec: number,
+  nowMs = Date.now()
+): void {
+  observedFiveHourResets.set(profileId, {
+    resetsAtEpochSec,
+    observedAtMs: nowMs - 5_000
+  });
+}
+
+export function clearObservedCodexResetsCache(): void {
+  observedFiveHourResets.clear();
+}
+
+/**
  * Determines whether a Codex 5-hour window is actively ticking down.
  * Note: When a 5h window has NOT been activated yet, Codex returns
- * `usedPercent = 0` and a floating placeholder `resetsAt ≈ now + 5h`.
+ * `usedPercent = 0` and a floating placeholder `resetsAt ≈ now + 5h` that advances
+ * every second. Once activated (even by a tiny `gpt-6-luna` ping that rounds to 0% used),
+ * `resetsAt` locks permanently and counts down.
  */
 export function isCodexFiveHourWindowActive(
   input: {
     usedPercent: number | null;
     windowMinutes: number | null;
     resetsAtEpochSec: number | null;
+    previousObserved?: { resetsAtEpochSec: number; observedAtMs: number } | null;
   },
   nowMs = Date.now()
 ): boolean {
@@ -72,8 +96,17 @@ export function isCodexFiveHourWindowActive(
   if (input.resetsAtEpochSec !== null) {
     const remainingSec = input.resetsAtEpochSec - nowMs / 1000;
     const fullWindowSec = input.windowMinutes * 60;
-    // Allow 90s clock-skew tolerance around the floating "now + 5h" placeholder.
-    return remainingSec > 0 && remainingSec < fullWindowSec - 90;
+    // If resetsAt stayed fixed across >= 2 seconds of wall clock time, it is mathematically locked (not drifting).
+    if (
+      input.previousObserved &&
+      nowMs - input.previousObserved.observedAtMs >= 2_000 &&
+      Math.abs(input.previousObserved.resetsAtEpochSec - input.resetsAtEpochSec) <= 1 &&
+      remainingSec > 0
+    ) {
+      return true;
+    }
+    // Allow 15s clock/network tolerance around the floating "now + 5h" placeholder.
+    return remainingSec > 0 && remainingSec < fullWindowSec - 15;
   }
   return false;
 }
@@ -101,7 +134,8 @@ function normalizeWindow(
   slot: "primary" | "secondary",
   reachedType: string | null | undefined,
   sourceMode: "live" | "rollout",
-  nowMs: number
+  nowMs: number,
+  profileId?: string
 ): QuotaWindowSnapshot | null {
   if (!raw) return null;
   const windowMinutesRaw = raw.windowDurationMins ?? raw.window_minutes ?? null;
@@ -135,15 +169,32 @@ function normalizeWindow(
   }
 
   const kind = classifyWindowKind(windowMinutes);
+  const previousObserved =
+    kind === "five_hour" && sourceMode === "live" && profileId
+      ? observedFiveHourResets.get(profileId) ?? null
+      : null;
+
   const active =
     kind === "five_hour"
       ? confidence === "estimated"
         ? false
         : isCodexFiveHourWindowActive(
-            { usedPercent, windowMinutes, resetsAtEpochSec: resetsEpochSec },
+            { usedPercent, windowMinutes, resetsAtEpochSec: resetsEpochSec, previousObserved },
             nowMs
           )
       : Boolean(usedPercent !== null && usedPercent > 0);
+
+  if (kind === "five_hour" && sourceMode === "live" && profileId && resetsEpochSec !== null) {
+    if (
+      !previousObserved ||
+      Math.abs(previousObserved.resetsAtEpochSec - resetsEpochSec) > 1
+    ) {
+      observedFiveHourResets.set(profileId, {
+        resetsAtEpochSec: resetsEpochSec,
+        observedAtMs: nowMs
+      });
+    }
+  }
 
   const exhausted = Boolean(
     (usedPercent !== null && usedPercent >= 100) ||
@@ -425,9 +476,23 @@ function buildSnapshotFromBucket(
   const sourceMode = source === "codex_app_server" ? "live" : "rollout";
   const windows: QuotaWindowSnapshot[] = [];
 
-  const primary = normalizeWindow(bucket.primary, "primary", reached, sourceMode, nowMs);
+  const primary = normalizeWindow(
+    bucket.primary,
+    "primary",
+    reached,
+    sourceMode,
+    nowMs,
+    profile.id
+  );
   if (primary) windows.push(primary);
-  const secondary = normalizeWindow(bucket.secondary, "secondary", reached, sourceMode, nowMs);
+  const secondary = normalizeWindow(
+    bucket.secondary,
+    "secondary",
+    reached,
+    sourceMode,
+    nowMs,
+    profile.id
+  );
   if (secondary) windows.push(secondary);
 
   const fiveHourWindow = windows.find((w) => w.kind === "five_hour") ?? null;
