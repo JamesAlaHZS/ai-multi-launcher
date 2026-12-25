@@ -63,7 +63,7 @@ function tomorrowLocalDate(): string {
 
 function formatResetCountdown(iso: string | null, lang: LanguageCode, inactiveFiveHour: boolean): string {
   if (inactiveFiveHour) {
-    return t(lang, "窗口未激活（发送首条消息后开始 5h 计时）", "Idle (starts 5h timer on first request)");
+    return t(lang, "窗口未激活（发首条消息开始 5h 计时）", "Idle (starts 5h timer on first request)");
   }
   if (!iso) return t(lang, "无重置时间", "No reset time");
   const targetMs = Date.parse(iso);
@@ -99,10 +99,23 @@ function formatShortTime(iso: string | null | undefined, lang: LanguageCode): st
   }).format(new Date(ms));
 }
 
-function progressTone(usedPercent: number | null): "low" | "mid" | "high" {
-  if (usedPercent === null || usedPercent < 65) return "low";
-  if (usedPercent < 90) return "mid";
-  return "high";
+function resolveRemainingPercent(w: QuotaWindowSnapshot): number | null {
+  if (w.remainingPercent !== null && Number.isFinite(w.remainingPercent)) {
+    return Math.max(0, Math.min(100, Math.round(w.remainingPercent * 10) / 10));
+  }
+  if (w.usedPercent !== null && Number.isFinite(w.usedPercent)) {
+    return Math.max(0, Math.min(100, Math.round((100 - w.usedPercent) * 10) / 10));
+  }
+  return null;
+}
+
+/**
+ * Remaining quota color tone: higher remaining = green, moderate = amber, low/empty = red.
+ */
+function remainingTone(remainingPercent: number | null): "good" | "warn" | "danger" {
+  if (remainingPercent === null || remainingPercent >= 35) return "good";
+  if (remainingPercent >= 15) return "warn";
+  return "danger";
 }
 
 function sourceLabel(source: ProfileQuotaSnapshot["source"], lang: LanguageCode): string {
@@ -176,6 +189,14 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
   const activeProfiles = useMemo(
     () => profiles.filter((p) => p.status === "active"),
     [profiles]
+  );
+
+  const scopedProfiles = useMemo(
+    () =>
+      engineTab === "all"
+        ? activeProfiles
+        : activeProfiles.filter((p) => p.engine === engineTab),
+    [activeProfiles, engineTab]
   );
 
   const profileMap = useMemo(() => {
@@ -261,7 +282,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
       onNotify(
         t(
           lang,
-          "请先开启下方「启用 Antigravity 5h 窗口预热」总开关",
+          "请先开启下方「启用 Antigravity 5h 窗口预热」开关",
           "Enable Antigravity prewarm toggle first"
         )
       );
@@ -297,11 +318,24 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
     }
   }
 
-  function openNewPolicyEditor(defaultEngine: EngineType) {
-    const engine =
-      defaultEngine === "antigravity" && !prewarmState.antigravityPrewarmEnabled
-        ? "codex"
-        : defaultEngine;
+  function openNewPolicyEditor(requestedEngine?: EngineType) {
+    const engine: EngineType =
+      requestedEngine ??
+      (engineTab === "antigravity"
+        ? "antigravity"
+        : "codex");
+
+    if (engine === "antigravity" && !prewarmState.antigravityPrewarmEnabled) {
+      onNotify(
+        t(
+          lang,
+          "Antigravity 预热默认关闭，请先打开「启用 Antigravity 5h 窗口预热」开关",
+          "Enable the Antigravity prewarm toggle first"
+        )
+      );
+      return;
+    }
+
     const eligibleIds = activeProfiles
       .filter((p) => {
         if (p.engine !== engine) return false;
@@ -375,7 +409,6 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
     }
     setSavingPolicy(true);
     try {
-      // Automatically turn on the corresponding master toggle if user creates an enabled rule
       if (formEnabled) {
         if (formEngine === "codex" && !prewarmState.codexPrewarmEnabled) {
           await window.multiLauncher.updatePrewarmToggles({ codexPrewarmEnabled: true });
@@ -462,43 +495,71 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
     });
   }, [quotas, engineTab]);
 
-  const activeFiveHourCount = quotas.filter((q) => q.hasActiveFiveHourWindow).length;
-  const idlePrewarmableCount = quotas.filter(
+  const filteredPolicies = useMemo(
+    () =>
+      engineTab === "all"
+        ? prewarmState.policies
+        : prewarmState.policies.filter((p) => p.engine === engineTab),
+    [prewarmState.policies, engineTab]
+  );
+
+  const filteredRuns = useMemo(
+    () =>
+      engineTab === "all"
+        ? prewarmState.runs
+        : prewarmState.runs.filter((r) => r.engine === engineTab),
+    [prewarmState.runs, engineTab]
+  );
+
+  const activeFiveHourCount = filteredQuotas.filter((q) => q.hasActiveFiveHourWindow).length;
+  const idlePrewarmableCount = filteredQuotas.filter(
     (q) => q.supportsFiveHourPrewarm && !q.hasActiveFiveHourWindow
   ).length;
-  const scheduledRuleCount = prewarmState.policies.filter(
+  const scheduledRuleCount = filteredPolicies.filter(
     (p) => p.schedulerState === "scheduled"
   ).length;
   const hasAntigravityProfiles = activeProfiles.some((p) => p.engine === "antigravity");
 
+  const showCodexPrewarmToggle = engineTab === "all" || engineTab === "codex";
+  const showAgyPrewarmToggle = engineTab === "all" || engineTab === "antigravity";
+  const canCreatePolicyInCurrentTab =
+    engineTab !== "antigravity" || prewarmState.antigravityPrewarmEnabled;
+
   const renderWindowRow = (w: QuotaWindowSnapshot) => {
-    const used = w.usedPercent ?? 0;
-    const tone = progressTone(w.usedPercent);
+    const remaining = resolveRemainingPercent(w);
+    const barWidth = remaining ?? 0;
+    const tone = remainingTone(remaining);
     const isIdle5h = w.kind === "five_hour" && !w.active;
+    const isDepleted = remaining !== null && remaining <= 0;
+
     return (
       <div key={`${w.groupId}-${w.label}`} className="quota-window-row">
         <div className="quota-window-head">
           <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
             <span className="quota-window-label">{w.label}</span>
             {w.kind === "five_hour" && (
-              <span className={`quota-pill ${w.active ? "active" : "idle"}`}>
-                {w.active ? t(lang, "计时中", "Active") : t(lang, "未激活", "Idle")}
+              <span className={`quota-pill ${isDepleted ? "depleted" : w.active ? "active" : "idle"}`}>
+                {isDepleted
+                  ? t(lang, "已耗尽", "Depleted")
+                  : w.active
+                    ? t(lang, "计时中", "Active")
+                    : t(lang, "未激活", "Idle")}
               </span>
             )}
             {w.confidence === "estimated" && (
               <span className="quota-pill warn">{t(lang, "外推", "Est.")}</span>
             )}
           </div>
-          <span className="quota-window-pct">
-            {w.usedPercent !== null
-              ? `${Math.round(w.usedPercent)}% ${t(lang, "已用", "used")}`
+          <span className={`quota-window-pct ${tone}`}>
+            {remaining !== null
+              ? `${Math.round(remaining)}% ${t(lang, "剩余", "left")}`
               : "-"}
           </span>
         </div>
-        <div className="quota-bar-track">
+        <div className={`quota-bar-track ${isDepleted ? "depleted" : ""}`}>
           <div
             className={`quota-bar-fill ${tone}`}
-            style={{ width: `${Math.max(0, Math.min(100, used))}%` }}
+            style={{ width: `${Math.max(0, Math.min(100, barWidth))}%` }}
           />
         </div>
         <div className="quota-window-meta">
@@ -524,72 +585,13 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
           <p className="page-subtitle">
             {t(
               lang,
-              "常驻双引擎实时额度看护（0 额度消耗查询）；按需启用 Windows 计划任务预热，零聊天记录污染。",
-              "Always-on dual-engine live quota dashboard (zero-cost reads) with optional scheduled 5h prewarm."
+              "常驻双引擎实时剩余额度看护（0 消耗查询），按需开启对应引擎的 5h 定时预热。",
+              "Always-on dual-engine remaining quota dashboard (zero-cost reads) with opt-in per-engine 5h prewarm."
             )}
           </p>
         </div>
         <div className="btn-group">
-          <button
-            className="btn"
-            onClick={() => void loadAllData()}
-            disabled={loadingQuotas}
-          >
-            <RefreshCw size={15} className={loadingQuotas ? "spin" : ""} />
-            <span>{t(lang, "刷新全部额度", "Refresh Quotas")}</span>
-          </button>
-          <button
-            className="btn btn-primary"
-            onClick={() => openNewPolicyEditor("codex")}
-          >
-            <Plus size={15} />
-            <span>{t(lang, "新建预热规则", "New Prewarm Rule")}</span>
-          </button>
-        </div>
-      </div>
-
-      <div className="stats-grid">
-        <div className="stat-box">
-          <div className="stat-label">{t(lang, "监控账号总数", "Monitored Profiles")}</div>
-          <div className="stat-value">{activeProfiles.length}</div>
-        </div>
-        <div className="stat-box">
-          <div className="stat-label">{t(lang, "活跃 5h 窗口", "Active 5h Windows")}</div>
-          <div className="stat-value" style={{ color: "var(--codex-color)" }}>
-            {activeFiveHourCount}
-          </div>
-        </div>
-        <div className="stat-box">
-          <div className="stat-label">{t(lang, "待激活（空闲 5h）", "Idle 5h (Prewarmable)")}</div>
-          <div className="stat-value" style={{ color: "var(--accent)" }}>
-            {idlePrewarmableCount}
-          </div>
-        </div>
-        <div className="stat-box">
-          <div className="stat-label">{t(lang, "已调度预热任务", "Scheduled Tasks")}</div>
-          <div className="stat-value" style={{ color: "var(--agy-color)" }}>
-            {scheduledRuleCount}
-          </div>
-        </div>
-      </div>
-
-      {/* Section 1: Always-on Live Quota Guard Dashboard */}
-      <div className="surface-card">
-        <div className="quota-section-head">
-          <div>
-            <h2 className="surface-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
-              <Activity size={18} color="var(--accent)" />
-              <span>{t(lang, "实时额度看护面板（常驻 · 双引擎）", "Live Quota Dashboard (Always-On)")}</span>
-            </h2>
-            <p className="surface-desc" style={{ marginBottom: 0 }}>
-              {t(
-                lang,
-                "Codex 通过 app-server 实时拉取（自动过滤 limit_id=codex 并兼容本地 rollout 回退）；Antigravity 通过官方 agy usage --json 实时拉取。",
-                "Codex reads live via app-server RPC (fallback to rollout); Antigravity reads live via agy usage --json."
-              )}
-            </p>
-          </div>
-          <div className="engine-filter-tabs" style={{ width: 250 }}>
+          <div className="engine-filter-tabs" style={{ width: 240 }}>
             <button
               className={`filter-tab ${engineTab === "all" ? "active" : ""}`}
               onClick={() => setEngineTab("all")}
@@ -609,6 +611,64 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
               Antigravity
             </button>
           </div>
+          <button
+            className="btn"
+            onClick={() => void loadAllData()}
+            disabled={loadingQuotas}
+          >
+            <RefreshCw size={15} className={loadingQuotas ? "spin" : ""} />
+            <span>{t(lang, "刷新额度", "Refresh")}</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="stats-grid">
+        <div className="stat-box">
+          <div className="stat-label">{t(lang, "监控账号", "Monitored Profiles")}</div>
+          <div className="stat-value">{scopedProfiles.length}</div>
+        </div>
+        <div className="stat-box">
+          <div className="stat-label">{t(lang, "活跃 5h 窗口", "Active 5h Windows")}</div>
+          <div className="stat-value" style={{ color: "var(--codex-color)" }}>
+            {activeFiveHourCount}
+          </div>
+        </div>
+        <div className="stat-box">
+          <div className="stat-label">{t(lang, "待激活（空闲 5h）", "Idle 5h")}</div>
+          <div className="stat-value" style={{ color: "var(--accent)" }}>
+            {idlePrewarmableCount}
+          </div>
+        </div>
+        <div className="stat-box">
+          <div className="stat-label">{t(lang, "已调度预热规则", "Scheduled Rules")}</div>
+          <div className="stat-value" style={{ color: "var(--agy-color)" }}>
+            {scheduledRuleCount}
+          </div>
+        </div>
+      </div>
+
+      {/* Section 1: Always-on Live Quota Guard Dashboard */}
+      <div className="surface-card">
+        <div className="quota-section-head">
+          <div>
+            <h2 className="surface-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Activity size={18} color="var(--accent)" />
+              <span>
+                {engineTab === "codex"
+                  ? t(lang, "Codex 实时剩余额度看护", "Codex Live Remaining Quota")
+                  : engineTab === "antigravity"
+                    ? t(lang, "Antigravity 实时剩余额度看护", "Antigravity Live Remaining Quota")
+                    : t(lang, "实时剩余额度看护（常驻 · 双引擎）", "Live Remaining Quota (Always-On)")}
+              </span>
+            </h2>
+            <p className="surface-desc" style={{ marginBottom: 0 }}>
+              {engineTab === "codex"
+                ? t(lang, "通过 codex app-server 零消耗实时拉取，进度条随消耗递减。", "Zero-cost live reads via codex app-server; bars drain as quota is consumed.")
+                : engineTab === "antigravity"
+                  ? t(lang, "通过官方 agy usage --json 零消耗实时拉取，按 Gemini / Claude 分组显示。", "Zero-cost live reads via agy usage --json by model group.")
+                  : t(lang, "进度条展示剩余可用比例（随消耗递减）；0 消耗实时拉取。", "Bars show remaining allowance (draining as consumed) via zero-cost live reads.")}
+            </p>
+          </div>
         </div>
 
         {hasAntigravityProfiles && !envReport?.agyCliPath && engineTab !== "codex" && (
@@ -626,7 +686,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                 <span style={{ color: "var(--text-secondary)", marginLeft: 8 }}>
                   {t(
                     lang,
-                    "安装 agy CLI 后即可在此零消耗实时查看 Antigravity 的 Gemini / Claude 分组额度（不影响 Codex 使用）。",
+                    "安装 agy CLI 后即可在此零消耗实时查看 Antigravity 的 Gemini / Claude 分组剩余额度。",
                     "Install agy CLI to unlock live Gemini/Claude group quotas here."
                   )}
                 </span>
@@ -667,28 +727,29 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                 <div key={q.profileId} className="quota-card">
                   <div className="quota-card-header">
                     <div
-                      style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0, cursor: "pointer" }}
+                      style={{ display: "flex", alignItems: "flex-start", gap: 8, minWidth: 0, flex: 1, cursor: "pointer" }}
                       onClick={() => onSelectProfile(q.profileId)}
                     >
                       <span
                         className="profile-color-dot"
                         style={{
+                          marginTop: 5,
                           backgroundColor:
                             prof?.appearance.iconBackgroundColor ??
                             (q.engine === "codex" ? "#10B981" : "#4F46E5")
                         }}
                       />
-                      <div style={{ minWidth: 0 }}>
+                      <div style={{ minWidth: 0, flex: 1 }}>
                         <div className="quota-card-title">
-                          <span>{q.profileName}</span>
+                          <span className="quota-card-name">{q.profileName}</span>
                           <span className={`engine-badge ${q.engine}`}>
-                            {q.engine === "codex" ? "Codex" : "Antigravity"}
+                            {q.engine === "codex" ? "Codex" : "AGY"}
                           </span>
                           {q.planType && (
                             <span className="quota-pill plan">{q.planType.toUpperCase()}</span>
                           )}
                         </div>
-                        <div className="quota-card-sub">
+                        <div className="quota-card-sub" title={q.accountEmail || q.accountLabel || ""}>
                           {q.accountEmail || q.accountLabel || sourceLabel(q.source, lang)}
                         </div>
                       </div>
@@ -727,7 +788,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                           <span>
                             {runningProfileId === q.profileId
                               ? t(lang, "预热中...", "Running...")
-                              : t(lang, "立即预热", "Prewarm")}
+                              : t(lang, "预热", "Prewarm")}
                           </span>
                         </button>
                       )}
@@ -766,19 +827,25 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
         )}
       </div>
 
-      {/* Section 2: Optional 5h Window Prewarm Controls & Policies */}
+      {/* Section 2: Scoped Optional 5h Window Prewarm Controls & Policies */}
       <div className="surface-card">
         <div className="quota-section-head" style={{ marginBottom: 14 }}>
           <div>
             <h2 className="surface-title" style={{ display: "flex", alignItems: "center", gap: 8 }}>
               <CalendarClock size={18} color="var(--codex-color)" />
-              <span>{t(lang, "5 小时窗口定时预热（可选功能）", "5-Hour Window Prewarm (Optional)")}</span>
+              <span>
+                {engineTab === "codex"
+                  ? t(lang, "Codex 5h 窗口定时预热（可选）", "Codex 5h Prewarm (Optional)")
+                  : engineTab === "antigravity"
+                    ? t(lang, "Antigravity 5h 窗口定时预热（可选）", "Antigravity 5h Prewarm (Optional)")
+                    : t(lang, "5h 窗口定时预热（可选）", "5h Window Prewarm (Optional)")}
+              </span>
             </h2>
             <p className="surface-desc" style={{ marginBottom: 0 }}>
               {t(
                 lang,
-                "通过 Windows 计划任务按时无窗口触发（关闭管理器也可执行，可选 WakeToRun 唤醒睡眠）。Codex 使用 --ephemeral 零落盘；Antigravity 执行后自动清理临时会话。",
-                "Triggered headless via Windows Task Scheduler (works when manager is closed). Zero chat history clutter."
+                "通过 Windows 计划任务按时无窗口触发，关闭管理器也能执行，零聊天记录污染。",
+                "Triggered headless via Windows Task Scheduler (works when manager is closed) with zero history clutter."
               )}
             </p>
           </div>
@@ -789,93 +856,107 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                 try {
                   const synced = await window.multiLauncher.syncPrewarmSchedules();
                   setPrewarmState(synced);
-                  onNotify(t(lang, "已重新同步全部系统计划任务", "Schedules resynced"));
+                  onNotify(t(lang, "已同步系统计划任务", "Schedules synced"));
                 } catch (err) {
                   onNotify(err instanceof Error ? err.message : String(err));
                 }
               }}
             >
               <ShieldCheck size={14} />
-              <span>{t(lang, "校验计划任务", "Sync Tasks")}</span>
+              <span>{t(lang, "校验任务", "Sync")}</span>
+            </button>
+            <button
+              className="btn btn-primary"
+              disabled={!canCreatePolicyInCurrentTab}
+              title={
+                !canCreatePolicyInCurrentTab
+                  ? t(lang, "请先打开下方 Antigravity 预热开关", "Enable Antigravity prewarm toggle first")
+                  : undefined
+              }
+              onClick={() => openNewPolicyEditor()}
+            >
+              <Plus size={14} />
+              <span>{t(lang, "新建预热规则", "New Rule")}</span>
             </button>
           </div>
         </div>
 
-        {/* Engine Prewarm Opt-in Toggles */}
-        <div className="form-row-2" style={{ marginBottom: 16 }}>
-          <label className="toggle-card" style={{ cursor: "pointer" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <Terminal size={18} color="var(--codex-color)" />
-              <div>
-                <div style={{ fontWeight: 650, fontSize: 13.5 }}>
-                  {t(lang, "启用 Codex 5h 窗口预热", "Enable Codex 5h Prewarm")}
-                </div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                  {t(
-                    lang,
-                    `推荐模型：${codexCatalog?.recommendedModel ?? "gpt-6-luna"} (low) · --ephemeral 零聊天记录污染`,
-                    `Recommended: ${codexCatalog?.recommendedModel ?? "gpt-6-luna"} (low) · --ephemeral`
-                  )}
+        {/* Scoped Engine Prewarm Toggle(s) — only show matching engine(s) */}
+        <div
+          className={showCodexPrewarmToggle && showAgyPrewarmToggle ? "form-row-2" : ""}
+          style={{ marginBottom: 14 }}
+        >
+          {showCodexPrewarmToggle && (
+            <label className="toggle-card" style={{ cursor: "pointer" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Terminal size={18} color="var(--codex-color)" />
+                <div>
+                  <div style={{ fontWeight: 650, fontSize: 13.5 }}>
+                    {t(lang, "启用 Codex 5h 窗口预热", "Enable Codex 5h Prewarm")}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                    {t(
+                      lang,
+                      `默认 ${codexCatalog?.recommendedModel ?? "gpt-6-luna"} (low) · --ephemeral 零聊天记录落盘`,
+                      `Default ${codexCatalog?.recommendedModel ?? "gpt-6-luna"} (low) · --ephemeral`
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={prewarmState.codexPrewarmEnabled}
-              onChange={(e) =>
-                void handleToggleMaster({ codexPrewarmEnabled: e.target.checked })
-              }
-            />
-          </label>
+              <input
+                type="checkbox"
+                checked={prewarmState.codexPrewarmEnabled}
+                onChange={(e) =>
+                  void handleToggleMaster({ codexPrewarmEnabled: e.target.checked })
+                }
+              />
+            </label>
+          )}
 
-          <label className="toggle-card" style={{ cursor: "pointer" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-              <Sparkles size={18} color="var(--agy-color)" />
-              <div>
-                <div style={{ fontWeight: 650, fontSize: 13.5 }}>
-                  {t(
-                    lang,
-                    "启用 Antigravity 5h 窗口预热（默认关闭）",
-                    "Enable Antigravity 5h Prewarm (Off by default)"
-                  )}
-                </div>
-                <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
-                  {t(
-                    lang,
-                    "需安装官方 agy CLI；按 Gemini / Claude 分组预热并自动清理临时会话",
-                    "Requires agy CLI; per-group prewarm with automatic session cleanup"
-                  )}
+          {showAgyPrewarmToggle && (
+            <label className="toggle-card" style={{ cursor: "pointer" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                <Sparkles size={18} color="var(--agy-color)" />
+                <div>
+                  <div style={{ fontWeight: 650, fontSize: 13.5 }}>
+                    {t(
+                      lang,
+                      "启用 Antigravity 5h 窗口预热（默认关闭）",
+                      "Enable Antigravity 5h Prewarm (Off by default)"
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: "var(--text-muted)", marginTop: 2 }}>
+                    {t(
+                      lang,
+                      "需安装 agy CLI · 分组预热并自动清理临时会话",
+                      "Requires agy CLI · per-group prewarm with auto cleanup"
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-            <input
-              type="checkbox"
-              checked={prewarmState.antigravityPrewarmEnabled}
-              onChange={(e) =>
-                void handleToggleMaster({ antigravityPrewarmEnabled: e.target.checked })
-              }
-            />
-          </label>
+              <input
+                type="checkbox"
+                checked={prewarmState.antigravityPrewarmEnabled}
+                onChange={(e) =>
+                  void handleToggleMaster({ antigravityPrewarmEnabled: e.target.checked })
+                }
+              />
+            </label>
+          )}
         </div>
 
-        {/* Policies list */}
-        {prewarmState.policies.length === 0 ? (
-          <div className="quota-empty-box">
-            <p style={{ margin: "0 0 10px", fontSize: 13.5, color: "var(--text-secondary)" }}>
-              {t(
-                lang,
-                "尚未创建定时预热规则。你可以为多个 Codex（或 Antigravity）账号创建一条规则，在工作日 07:00 错峰自动激活 5 小时窗口。",
-                "No scheduled prewarm rules yet. Create one to automatically prewarm idle 5h windows before work."
-              )}
-            </p>
-            <button className="btn btn-primary" onClick={() => openNewPolicyEditor("codex")}>
-              <Plus size={14} />
-              <span>{t(lang, "创建第一条预热规则", "Create First Rule")}</span>
-            </button>
+        {/* Policies list (no duplicate create button inside empty state) */}
+        {filteredPolicies.length === 0 ? (
+          <div className="quota-empty-inline">
+            {t(
+              lang,
+              "暂无预热规则，点击右上角「新建预热规则」即可配置定时激活。",
+              "No prewarm rules yet. Click “New Rule” above to schedule one."
+            )}
           </div>
         ) : (
           <div className="running-list">
-            {prewarmState.policies.map((policy) => {
+            {filteredPolicies.map((policy) => {
               const masterOn =
                 policy.engine === "codex"
                   ? prewarmState.codexPrewarmEnabled
@@ -899,9 +980,11 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                       <strong style={{ fontSize: 14 }}>{policy.name}</strong>
-                      <span className={`engine-badge ${policy.engine}`}>
-                        {policy.engine === "codex" ? "Codex" : "Antigravity"}
-                      </span>
+                      {engineTab === "all" && (
+                        <span className={`engine-badge ${policy.engine}`}>
+                          {policy.engine === "codex" ? "Codex" : "Antigravity"}
+                        </span>
+                      )}
                       <span className={`status-chip ${schedChipClass}`} style={{ padding: "2px 8px", fontSize: 11 }}>
                         {policy.schedulerState === "scheduled"
                           ? t(lang, "计划任务已生效", "Scheduled")
@@ -912,7 +995,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                               : t(lang, "未调度", "Unscheduled")}
                       </span>
                       {policy.compactSystemPrompt && (
-                        <span className="quota-pill plan">{t(lang, "精简模板省Token", "Compact Prompt")}</span>
+                        <span className="quota-pill plan">{t(lang, "精简模板", "Compact")}</span>
                       )}
                       {policy.wakeToRun && (
                         <span className="quota-pill idle">WakeToRun</span>
@@ -964,29 +1047,25 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
         )}
       </div>
 
-      {/* Section 3: Recent Prewarm Run History */}
-      <div className="surface-card">
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            marginBottom: 12
-          }}
-        >
-          <h2 className="surface-title">
-            {t(lang, "最近预热执行记录", "Recent Prewarm Runs")}
-          </h2>
-          <span className="count-pill">{prewarmState.runs.length}</span>
-        </div>
-
-        {prewarmState.runs.length === 0 ? (
-          <div style={{ fontSize: 13, color: "var(--text-muted)" }}>
-            {t(lang, "暂无预热执行记录。", "No prewarm runs recorded yet.")}
+      {/* Section 3: Recent Prewarm Run History (compact when empty) */}
+      {filteredRuns.length > 0 && (
+        <div className="surface-card">
+          <div
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              marginBottom: 12
+            }}
+          >
+            <h2 className="surface-title">
+              {t(lang, "最近预热执行记录", "Recent Prewarm Runs")}
+            </h2>
+            <span className="count-pill">{filteredRuns.length}</span>
           </div>
-        ) : (
+
           <div className="prewarm-runs-list">
-            {prewarmState.runs.slice(0, 20).map((run) => {
+            {filteredRuns.slice(0, 20).map((run) => {
               const badgeType =
                 run.outcome === "sent"
                   ? "pass"
@@ -1001,6 +1080,14 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                     : run.outcome === "skipped_unsupported"
                       ? t(lang, "跳过·无5h窗口", "Skipped (No 5h)")
                       : t(lang, "失败", "Failed");
+              const beforeRem =
+                run.beforeUsedPercent !== null && run.beforeUsedPercent !== undefined
+                  ? Math.max(0, Math.round((100 - run.beforeUsedPercent) * 10) / 10)
+                  : null;
+              const afterRem =
+                run.afterUsedPercent !== null && run.afterUsedPercent !== undefined
+                  ? Math.max(0, Math.round((100 - run.afterUsedPercent) * 10) / 10)
+                  : null;
               return (
                 <div key={run.id} className="prewarm-run-row">
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
@@ -1008,7 +1095,9 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                       {outcomeText}
                     </span>
                     <strong style={{ fontSize: 13 }}>{run.profileName}</strong>
-                    <span className={`engine-badge ${run.engine}`}>{run.engine}</span>
+                    {engineTab === "all" && (
+                      <span className={`engine-badge ${run.engine}`}>{run.engine}</span>
+                    )}
                     {run.model && <span className="mono-text">{run.model}</span>}
                     <span style={{ fontSize: 12, color: "var(--text-muted)" }}>
                       {formatShortTime(run.finishedAt, lang)}
@@ -1019,19 +1108,16 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                     {run.afterResetsAt
                       ? ` · ${t(lang, "新重置时间", "New reset")}: ${formatShortTime(run.afterResetsAt, lang)}`
                       : ""}
-                    {run.beforeUsedPercent !== null &&
-                    run.beforeUsedPercent !== undefined &&
-                    run.afterUsedPercent !== null &&
-                    run.afterUsedPercent !== undefined
-                      ? ` · 5h: ${run.beforeUsedPercent}% → ${run.afterUsedPercent}%`
+                    {beforeRem !== null && afterRem !== null
+                      ? ` · ${t(lang, "5h 剩余", "5h left")}: ${beforeRem}% → ${afterRem}%`
                       : ""}
                   </div>
                 </div>
               );
             })}
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Policy Editor Modal */}
       {editorOpen && (
@@ -1047,7 +1133,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                 <p style={{ margin: "4px 0 0", fontSize: 12.5, color: "var(--text-muted)" }}>
                   {t(
                     lang,
-                    "保存后将自动写入 Windows 计划任务（方案 A），无需常驻界面。",
+                    "保存后自动注册 Windows 计划任务，无需常驻界面。",
                     "Registers a Windows Task Scheduler job automatically."
                   )}
                 </p>
@@ -1073,7 +1159,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                     <select
                       className="select-input"
                       value={formEngine}
-                      disabled={Boolean(editingId)}
+                      disabled={Boolean(editingId) || engineTab !== "all"}
                       onChange={(e) => {
                         const nextEng = e.target.value as EngineType;
                         setFormEngine(nextEng);
@@ -1091,7 +1177,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                       >
                         Google Antigravity
                         {!prewarmState.antigravityPrewarmEnabled
-                          ? t(lang, "（请先在面板开启开关）", " (Enable toggle first)")
+                          ? t(lang, "（请先在 Antigravity 页开启开关）", " (Enable toggle first)")
                           : ""}
                       </option>
                     </select>
@@ -1258,8 +1344,8 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                         <div className="field-hint">
                           {t(
                             lang,
-                            "通过 model_instructions_file 与禁用多余工具将输入从 ~59k 字符压缩至 ~36k 字符（省 ~39%）；若后端校验不兼容将自动回退官方模板。",
-                            "Replaces developer prompt (~39% fewer input tokens); falls back automatically if rejected."
+                            "将系统模板从 ~59k 字符压缩至 ~36k 字符（省 ~39%）；若后端校验不兼容自动回退官方模板。",
+                            "Compresses developer prompt (~39% fewer input tokens); auto-falls back if rejected."
                           )}
                         </div>
                       </div>

@@ -970,10 +970,18 @@ code {
 .quota-card-title {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
   flex-wrap: wrap;
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 700;
+  line-height: 1.3;
+}
+
+.quota-card-name {
+  max-width: 120px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .quota-card-sub {
@@ -1015,6 +1023,18 @@ code {
   color: var(--text-secondary);
 }
 
+.quota-window-pct.good {
+  color: var(--success);
+}
+
+.quota-window-pct.warn {
+  color: var(--warning);
+}
+
+.quota-window-pct.danger {
+  color: var(--danger);
+}
+
 .quota-bar-track {
   width: 100%;
   height: 7px;
@@ -1023,21 +1043,26 @@ code {
   overflow: hidden;
 }
 
+.quota-bar-track.depleted {
+  background: var(--danger-soft);
+  box-shadow: inset 0 0 0 1px rgba(220, 38, 38, 0.25);
+}
+
 .quota-bar-fill {
   height: 100%;
   border-radius: 999px;
   transition: width 0.25s ease;
 }
 
-.quota-bar-fill.low {
+.quota-bar-fill.good {
   background: var(--success);
 }
 
-.quota-bar-fill.mid {
+.quota-bar-fill.warn {
   background: var(--warning);
 }
 
-.quota-bar-fill.high {
+.quota-bar-fill.danger {
   background: var(--danger);
 }
 
@@ -1079,6 +1104,11 @@ code {
   color: var(--success);
 }
 
+.quota-pill.depleted {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
 .quota-pill.idle {
   background: var(--accent-soft);
   color: var(--accent);
@@ -1100,11 +1130,12 @@ code {
   color: var(--agy-color);
 }
 
-.quota-empty-box {
+.quota-empty-inline {
+  font-size: 13px;
+  color: var(--text-muted);
+  padding: 12px 14px;
   border: 1px dashed var(--border-color);
-  border-radius: 12px;
-  padding: 18px;
-  text-align: center;
+  border-radius: 10px;
   background: var(--bg-subtle);
 }
 
