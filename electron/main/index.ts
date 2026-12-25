@@ -43,6 +43,18 @@ import {
   getAntigravityHansStatus,
   stopAllHansMonitors
 } from "./antigravity-hans.js";
+import {
+  executePrewarmPolicy,
+  executeSingleProfilePrewarm,
+  getAllQuotas,
+  getPrewarmState,
+  getProfileQuota,
+  listCodexAvailableModels,
+  removePrewarmPolicy,
+  savePrewarmPolicy,
+  setPrewarmMasterToggles,
+  syncAllPrewarmSchedules
+} from "./quota-prewarm-service.js";
 import { stopProfileProcesses } from "./runtime.js";
 import { parseElevatedAntigravityArg } from "./windows-antigravity-elevation.js";
 
@@ -53,12 +65,18 @@ function parseOpenProfileArg(argv: string[]): string | null {
   return found ? found.slice("--open-profile=".length).trim() || null : null;
 }
 
+function parseRunPrewarmArg(argv: string[]): string | null {
+  const found = argv.find((arg) => arg.startsWith("--run-prewarm="));
+  return found ? found.slice("--run-prewarm=".length).trim() || null : null;
+}
+
 const initialOpenProfileId = parseOpenProfileArg(process.argv);
+const runPrewarmPolicyId = parseRunPrewarmArg(process.argv);
 const elevatedAntigravityAction = process.platform === "win32" && app.isPackaged
   ? parseElevatedAntigravityArg(process.argv)
   : null;
 
-if (!elevatedAntigravityAction && !app.requestSingleInstanceLock()) {
+if (!elevatedAntigravityAction && !runPrewarmPolicyId && !app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
 }
@@ -213,6 +231,28 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle("hans:status", () => getAntigravityHansStatus());
   ipcMain.handle("hans:update", () => downloadAntigravityHansOverlay());
+
+  ipcMain.handle("quota:get-all", (_e, options?: { engine?: EngineType; profileIds?: string[] }) =>
+    getAllQuotas(options)
+  );
+  ipcMain.handle("quota:get-profile", (_e, profileId: string) => getProfileQuota(profileId));
+  ipcMain.handle("quota:codex-models", (_e, profileId?: string) =>
+    listCodexAvailableModels(profileId)
+  );
+
+  ipcMain.handle("prewarm:get-state", () => getPrewarmState());
+  ipcMain.handle(
+    "prewarm:update-toggles",
+    (_e, patch: { codexPrewarmEnabled?: boolean; antigravityPrewarmEnabled?: boolean }) =>
+      setPrewarmMasterToggles(patch)
+  );
+  ipcMain.handle("prewarm:upsert-policy", (_e, input) => savePrewarmPolicy(input));
+  ipcMain.handle("prewarm:delete-policy", (_e, policyId: string) => removePrewarmPolicy(policyId));
+  ipcMain.handle("prewarm:run-policy", (_e, policyId: string) =>
+    executePrewarmPolicy(policyId, { respectMasterToggle: false })
+  );
+  ipcMain.handle("prewarm:run-profile", (_e, input) => executeSingleProfilePrewarm(input));
+  ipcMain.handle("prewarm:sync-schedules", () => syncAllPrewarmSchedules());
 }
 
 app.on("second-instance", (_event, argv) => {
@@ -236,6 +276,19 @@ app.on("second-instance", (_event, argv) => {
 });
 
 app.whenReady().then(async () => {
+  if (runPrewarmPolicyId) {
+    try {
+      const result = await executePrewarmPolicy(runPrewarmPolicyId, {
+        respectMasterToggle: true
+      });
+      const failed = result.runs.some((r) => r.outcome === "failed");
+      app.exit(failed ? 1 : 0);
+    } catch {
+      app.exit(1);
+    }
+    return;
+  }
+
   if (elevatedAntigravityAction) {
     try {
       const profile = await findProfile(elevatedAntigravityAction.profileId);

@@ -17,7 +17,7 @@ export function getProfileLogDir(profile: ProfileRecord): string {
   return path.join(profile.paths.profileHome, "logs");
 }
 
-function managerLaunchCommand(): { executablePath: string; args: string[] } {
+export function managerLaunchCommand(): { executablePath: string; args: string[] } {
   const isDefaultApp = Boolean((process as NodeJS.Process & { defaultApp?: boolean }).defaultApp);
   if (!isDefaultApp) {
     return { executablePath: process.execPath, args: [] };

@@ -36,7 +36,17 @@ const api = {
   detectLegacyCodexProfiles: () => ipcRenderer.invoke("legacy:detect-codex"),
   importLegacyCodexProfiles: (profileIds) => ipcRenderer.invoke("legacy:import-codex", profileIds),
   getAntigravityHansStatus: () => ipcRenderer.invoke("hans:status"),
-  updateAntigravityHansOverlay: () => ipcRenderer.invoke("hans:update")
+  updateAntigravityHansOverlay: () => ipcRenderer.invoke("hans:update"),
+  getAllQuotas: (options) => ipcRenderer.invoke("quota:get-all", options),
+  getProfileQuota: (profileId) => ipcRenderer.invoke("quota:get-profile", profileId),
+  listCodexAvailableModels: (profileId) => ipcRenderer.invoke("quota:codex-models", profileId),
+  getPrewarmState: () => ipcRenderer.invoke("prewarm:get-state"),
+  updatePrewarmToggles: (patch) => ipcRenderer.invoke("prewarm:update-toggles", patch),
+  upsertPrewarmPolicy: (input) => ipcRenderer.invoke("prewarm:upsert-policy", input),
+  deletePrewarmPolicy: (policyId) => ipcRenderer.invoke("prewarm:delete-policy", policyId),
+  runPrewarmPolicyNow: (policyId) => ipcRenderer.invoke("prewarm:run-policy", policyId),
+  runPrewarmForProfileNow: (input) => ipcRenderer.invoke("prewarm:run-profile", input),
+  syncPrewarmSchedules: () => ipcRenderer.invoke("prewarm:sync-schedules")
 };
 
 contextBridge.exposeInMainWorld("multiLauncher", api);

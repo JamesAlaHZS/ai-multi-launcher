@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Activity,
   Download,
   Home,
   Layers,
@@ -20,11 +21,11 @@ interface SidebarProps {
   lang: LanguageCode;
   profiles: ProfileRecord[];
   runtimeMap: Map<string, RuntimeStatusItem>;
-  selectedView: "dashboard" | string;
+  selectedView: "dashboard" | "quota" | string;
   engineFilter: "all" | EngineType;
   showDeleted: boolean;
   legacyCandidateCount: number;
-  onSelectView: (view: "dashboard" | string) => void;
+  onSelectView: (view: "dashboard" | "quota" | string) => void;
   onChangeEngineFilter: (filter: "all" | EngineType) => void;
   onToggleShowDeleted: (val: boolean) => void;
   onOpenCreate: (defaultEngine?: EngineType) => void;
@@ -131,6 +132,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
       >
         <Home size={17} />
         <span>{t(lang, "工作台首页", "Dashboard")}</span>
+      </button>
+
+      <button
+        className={`nav-item ${selectedView === "quota" ? "active" : ""}`}
+        onClick={() => onSelectView("quota")}
+      >
+        <Activity size={17} />
+        <span>{t(lang, "额度看护与预热", "Quota & Prewarm")}</span>
       </button>
 
       <div className="engine-filter-tabs">

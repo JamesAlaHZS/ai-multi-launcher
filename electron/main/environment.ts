@@ -1,5 +1,6 @@
 import type { EnvironmentCheckItem, EnvironmentReport } from "../../src/shared/types.js";
 import { getAntigravityLsStamp } from "./antigravity-config.js";
+import { resolveAgyCliExecutable, resolveCodexCliExecutable } from "./cli-resolver.js";
 import { findExecutable, listWslDistros } from "./executable-lookup.js";
 import { isWritableDirectory, pathExists } from "./fs-utils.js";
 import {
@@ -26,6 +27,7 @@ export async function getEnvironmentReport(): Promise<EnvironmentReport> {
     antigravityLsStamp,
     codexAppExists,
     codexCli,
+    agyCli,
     nodeRuntime,
     wslDistros,
     launcherWritable,
@@ -37,7 +39,8 @@ export async function getEnvironmentReport(): Promise<EnvironmentReport> {
     pathExists(agyIde.executablePath),
     getAntigravityLsStamp(settings.defaultAntigravityAppPath),
     pathExists(codexApp.executablePath),
-    findExecutable("codex"),
+    resolveCodexCliExecutable(),
+    resolveAgyCliExecutable(),
     findExecutable("node"),
     listWslDistros(),
     isWritableDirectory(roots.launcherRoot),
@@ -88,8 +91,19 @@ export async function getEnvironmentReport(): Promise<EnvironmentReport> {
       path: codexCli.path ?? undefined,
       status: codexCli.path ? "pass" : "warn",
       detail: codexCli.path
-        ? `已检测到 ${codexCli.version ?? "Codex CLI"}。`
-        : "未检测到 Codex CLI，桌面端多开仍可正常工作。"
+        ? `已检测到 ${codexCli.version ?? "Codex CLI"}（支持实时额度看护与 5h 窗口预热）。`
+        : "未检测到 Codex CLI，桌面端多开仍可正常工作（实时额度查询与定时预热需 Codex CLI）。"
+    },
+    {
+      id: "agy-cli",
+      engine: "antigravity",
+      label: "Antigravity CLI (agy · 可选)",
+      importance: "optional",
+      path: agyCli.path ?? undefined,
+      status: agyCli.path ? "pass" : "warn",
+      detail: agyCli.path
+        ? `已检测到 ${agyCli.version ?? "Antigravity CLI"}（支持 Antigravity 实时额度看板与可选预热）。`
+        : "未检测到官方 agy CLI（不影响 Antigravity 桌面多开；安装后可解锁 Antigravity 实时额度看板与预热）。"
     },
     {
       id: "node-runtime",
@@ -151,6 +165,8 @@ export async function getEnvironmentReport(): Promise<EnvironmentReport> {
     codexAppExists,
     codexCliPath: codexCli.path,
     codexCliVersion: codexCli.version,
+    agyCliPath: agyCli.path,
+    agyCliVersion: agyCli.version,
     nodePath: nodeRuntime.path,
     nodeVersion: nodeRuntime.version,
     wslDistros,

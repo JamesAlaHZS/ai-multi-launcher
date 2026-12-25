@@ -934,3 +934,255 @@ code {
   box-shadow: var(--shadow-lg);
   z-index: 200;
 }
+
+/* Quota Guard & Prewarm */
+.quota-section-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.quota-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 14px;
+}
+
+.quota-card {
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  border-radius: 14px;
+  padding: 14px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quota-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quota-card-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.quota-card-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quota-windows-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.quota-window-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.quota-window-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+}
+
+.quota-window-label {
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.quota-window-pct {
+  font-weight: 700;
+  color: var(--text-secondary);
+}
+
+.quota-bar-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--border-color);
+  overflow: hidden;
+}
+
+.quota-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.quota-bar-fill.low {
+  background: var(--success);
+}
+
+.quota-bar-fill.mid {
+  background: var(--warning);
+}
+
+.quota-bar-fill.high {
+  background: var(--danger);
+}
+
+.quota-window-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.quota-empty-reason {
+  font-size: 12.5px;
+  color: var(--text-muted);
+  padding: 6px 0;
+  line-height: 1.45;
+}
+
+.quota-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border-color);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.quota-pill {
+  font-size: 10.5px;
+  font-weight: 650;
+  padding: 1px 6px;
+  border-radius: 999px;
+}
+
+.quota-pill.active {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+.quota-pill.idle {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.quota-pill.plan {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+}
+
+.quota-pill.warn {
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.quota-pill.credit {
+  background: var(--agy-soft);
+  color: var(--agy-color);
+}
+
+.quota-empty-box {
+  border: 1px dashed var(--border-color);
+  border-radius: 12px;
+  padding: 18px;
+  text-align: center;
+  background: var(--bg-subtle);
+}
+
+.prewarm-policy-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 13px 15px;
+  border-radius: 12px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  flex-wrap: wrap;
+}
+
+.prewarm-runs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.prewarm-run-row {
+  padding: 10px 13px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-subtle);
+}
+
+.prewarm-profile-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prewarm-profile-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.weekday-pill-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.weekday-pill {
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  border-radius: 9px;
+  padding: 6px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.weekday-pill.selected {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #ffffff;
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.spin {
+  animation: spin 0.9s linear infinite;
+}

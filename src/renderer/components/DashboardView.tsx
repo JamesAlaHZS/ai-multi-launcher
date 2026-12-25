@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
   ClipboardCopy,
@@ -32,6 +33,7 @@ interface DashboardViewProps {
   onRefresh: () => void;
   onCopyDiagnostics: () => void;
   onOpenEnvironment: () => void;
+  onOpenQuota: () => void;
   onOpenCreate: (engine: EngineType) => void;
   onSelectProfile: (profileId: string) => void;
   onLaunchProfile: (profileId: string) => void;
@@ -50,6 +52,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onRefresh,
   onCopyDiagnostics,
   onOpenEnvironment,
+  onOpenQuota,
   onOpenCreate,
   onSelectProfile,
   onLaunchProfile,
@@ -261,6 +264,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <span>{t(lang, "本地双引擎环境就绪", "All Environment Checks Passed")}</span>
             </button>
           )}
+
+          <button className="btn" onClick={onOpenQuota}>
+            <Activity size={14} />
+            <span>{t(lang, "额度看护与 5h 预热", "Quota Guard & Prewarm")}</span>
+          </button>
 
           <button className="btn" onClick={onCopyDiagnostics}>
             <ClipboardCopy size={14} />

@@ -35,6 +35,7 @@ export async function buildSanitizedDiagnosticsReport(appVersion: string): Promi
       antigravityLsStamp: envReport.antigravityLsStamp,
       codexAppExists: envReport.codexAppExists,
       codexCliVersion: envReport.codexCliVersion,
+      agyCliVersion: envReport.agyCliVersion,
       wslDistrosCount: envReport.wslDistros.length,
       checks: envReport.checks.map((c) => ({
         id: c.id,

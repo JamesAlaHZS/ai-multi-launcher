@@ -13,6 +13,7 @@ import { DashboardView } from "./components/DashboardView";
 import { EnvironmentModal } from "./components/EnvironmentModal";
 import { ImportLegacyModal } from "./components/ImportLegacyModal";
 import { ProfileDetailView } from "./components/ProfileDetailView";
+import { QuotaPrewarmView } from "./components/QuotaPrewarmView";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
 import { t } from "./i18n";
@@ -29,7 +30,7 @@ export const App: React.FC = () => {
   const [envReport, setEnvReport] = useState<EnvironmentReport | null>(null);
   const [legacyCandidates, setLegacyCandidates] = useState<LegacyCodexProfileCandidate[]>([]);
 
-  const [selectedView, setSelectedView] = useState<"dashboard" | string>("dashboard");
+  const [selectedView, setSelectedView] = useState<"dashboard" | "quota" | string>("dashboard");
   const [engineFilter, setEngineFilter] = useState<"all" | EngineType>("all");
   const [showDeleted, setShowDeleted] = useState<boolean>(false);
   const [refreshing, setRefreshing] = useState<boolean>(false);
@@ -183,7 +184,15 @@ export const App: React.FC = () => {
       />
 
       <main className="main-area">
-        {selectedView === "dashboard" || !activeProfile ? (
+        {selectedView === "quota" ? (
+          <QuotaPrewarmView
+            lang={lang}
+            profiles={profiles}
+            envReport={envReport}
+            onSelectProfile={(id) => setSelectedView(id)}
+            onNotify={notify}
+          />
+        ) : selectedView === "dashboard" || !activeProfile ? (
           <DashboardView
             lang={lang}
             profiles={profiles}
@@ -194,6 +203,7 @@ export const App: React.FC = () => {
             onRefresh={loadAll}
             onCopyDiagnostics={handleCopyDiagnostics}
             onOpenEnvironment={() => setShowEnvModal(true)}
+            onOpenQuota={() => setSelectedView("quota")}
             onOpenCreate={(eng) => setCreateModalEngine(eng)}
             onSelectProfile={(id) => setSelectedView(id)}
             onLaunchProfile={handleLaunchProfile}

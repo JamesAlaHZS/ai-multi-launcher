@@ -16,6 +16,9 @@
 - **严格防串号的配置继承与会话同步**：新建配置或手动同步时，仅允许同引擎（Antigravity ↔ Antigravity、Codex ↔ Codex）同步并自动核验源/目标登录账号，跨软件直接阻止、跨账号默认拦截并明确展示各来源已登录邮箱；Codex 同步会自动按每条会话的 `creator_account_id` 过滤异账号记录，并重建本地索引避免跨目录串写。
 - **无损迁移已有 Codex 配置**：自动检测本机已有的 `Codex Profile Manager` 配置，一键无损纳管，原目录与历史记录零改动。
 - **自定义存储盘与一键跨盘迁移（节省 C 盘空间）**：支持将管理器元数据、Antigravity 多开目录与 Codex 多开目录统一放置在非系统盘（如 `F:\antigravity\profiles`、`F:\CODEX-MULTI\codex-profiles`），并支持将已导入的历史 C 盘配置一键无损迁移到目标盘。
+- **常驻双引擎实时额度看护 & 可选 5h 窗口预热**：
+  - **零额度消耗实时看板**：集中查看所有 **Codex**（优先 `codex app-server` `account/rateLimits/read` 实时拉取，并修复 `limit_id="premium"` 遮挡的本地 `rollout` 回退）与 **Antigravity**（基于官方 `agy usage --json` 分组展示 Gemini / Claude 额度）的 5 小时、周额度进度与重置倒计时。
+  - **可选 5h 窗口定时预热**：基于 Windows 计划任务 XML（支持 `WakeToRun` 唤醒睡眠 + 无窗口 `--run-prewarm=<id>` 触发，关闭管理器也能准时执行）；Codex 动态从 `models_cache.json` 优先选择现役最轻模型 `gpt-6-luna`（`low` 推理，并可选实验性精简系统模板且失败自动回退），Antigravity 预热默认关闭可在面板内按需开启；内置窗口已活跃自动跳过、Free 套餐跳过、多账号错峰执行与零聊天记录污染（Codex 使用 `--ephemeral`，Antigravity 预热后自动 `agy conversations clean <id> --yes`）。
 
 ## 核心隔离机制对比
 

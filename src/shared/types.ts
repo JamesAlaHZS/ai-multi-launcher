@@ -217,6 +217,8 @@ export interface EnvironmentReport {
   codexAppExists: boolean;
   codexCliPath: string | null;
   codexCliVersion: string | null;
+  agyCliPath: string | null;
+  agyCliVersion: string | null;
   nodePath: string | null;
   nodeVersion: string | null;
   wslDistros: string[];
@@ -273,6 +275,168 @@ export interface AntigravityHansStatus {
   updatedAt: string | null;
   cachePath: string;
   activeSessions: number;
+}
+
+export interface QuotaWindowSnapshot {
+  label: string;
+  groupId: string;
+  groupName: string;
+  kind: "five_hour" | "weekly" | "other";
+  windowMinutes: number | null;
+  usedPercent: number | null;
+  remainingPercent: number | null;
+  resetsAt: string | null;
+  active: boolean;
+  exhausted: boolean;
+  confidence: "live" | "exact" | "estimated";
+}
+
+export interface ProfileQuotaSnapshot {
+  profileId: string;
+  profileName: string;
+  engine: EngineType;
+  authMode: ProfileAuthMode;
+  accountEmail: string | null;
+  accountLabel: string | null;
+  available: boolean;
+  source: "codex_app_server" | "codex_rollout" | "agy_cli" | "unsupported" | "unavailable";
+  planType: string | null;
+  ordinaryUsageAllowed: boolean | null;
+  resetCreditsAvailable: number;
+  supportsFiveHourPrewarm: boolean;
+  hasActiveFiveHourWindow: boolean;
+  observedAt: string | null;
+  fetchedAt: string;
+  windows: QuotaWindowSnapshot[];
+  reason?: string;
+}
+
+export interface CodexCatalogModelItem {
+  slug: string;
+  displayName: string;
+  description: string;
+  isLegacy: boolean;
+  efforts: string[];
+}
+
+export interface CodexModelsCatalogResult {
+  models: CodexCatalogModelItem[];
+  recommendedModel: string;
+  sourcePath: string | null;
+}
+
+export type PrewarmScheduleMode = "weekly" | "once";
+export type PrewarmWeekday = "MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN";
+export type AntigravityQuotaGroup = "gemini" | "claude_gpt";
+export type PrewarmRunOutcome =
+  | "sent"
+  | "skipped_active"
+  | "skipped_unsupported"
+  | "skipped_disabled"
+  | "failed";
+
+export interface PrewarmRunEntry {
+  id: string;
+  policyId: string;
+  policyName: string;
+  profileId: string;
+  profileName: string;
+  engine: EngineType;
+  groupId: string;
+  model: string;
+  startedAt: string;
+  finishedAt: string;
+  outcome: PrewarmRunOutcome;
+  usedCompactInstructions?: boolean;
+  fallbackToDefaultInstructions?: boolean;
+  cleanedConversationId?: string | null;
+  inputTokens?: number | null;
+  cachedInputTokens?: number | null;
+  outputTokens?: number | null;
+  beforeUsedPercent?: number | null;
+  afterUsedPercent?: number | null;
+  afterResetsAt?: string | null;
+  message: string;
+}
+
+export interface PrewarmPolicy {
+  id: string;
+  name: string;
+  engine: EngineType;
+  enabled: boolean;
+  profileIds: string[];
+  scheduleMode: PrewarmScheduleMode;
+  weekdays: PrewarmWeekday[];
+  oneTimeDate?: string;
+  localTime: string;
+  wakeToRun: boolean;
+  skipIfActive: boolean;
+  staggerSeconds: number;
+  model: string;
+  reasoningEffort: "low" | "medium";
+  antigravityGroups?: AntigravityQuotaGroup[];
+  antigravityModels?: {
+    gemini?: string;
+    claude_gpt?: string;
+  };
+  message: string;
+  compactSystemPrompt: boolean;
+  autoCleanSession: boolean;
+  taskName?: string;
+  schedulerState: "unscheduled" | "scheduled" | "error";
+  schedulerMessage?: string;
+  lastRunAt?: string | null;
+  lastRunSummary?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpsertPrewarmPolicyInput {
+  id?: string;
+  name: string;
+  engine: EngineType;
+  enabled: boolean;
+  profileIds: string[];
+  scheduleMode: PrewarmScheduleMode;
+  weekdays: PrewarmWeekday[];
+  oneTimeDate?: string;
+  localTime: string;
+  wakeToRun: boolean;
+  skipIfActive: boolean;
+  staggerSeconds: number;
+  model: string;
+  reasoningEffort: "low" | "medium";
+  antigravityGroups?: AntigravityQuotaGroup[];
+  antigravityModels?: {
+    gemini?: string;
+    claude_gpt?: string;
+  };
+  message: string;
+  compactSystemPrompt: boolean;
+  autoCleanSession: boolean;
+}
+
+export interface PrewarmConfigState {
+  schemaVersion: 1;
+  codexPrewarmEnabled: boolean;
+  antigravityPrewarmEnabled: boolean;
+  policies: PrewarmPolicy[];
+  runs: PrewarmRunEntry[];
+}
+
+export interface RunProfilePrewarmInput {
+  profileId: string;
+  model?: string;
+  reasoningEffort?: "low" | "medium";
+  message?: string;
+  compactSystemPrompt?: boolean;
+  skipIfActive?: boolean;
+  antigravityGroups?: AntigravityQuotaGroup[];
+  antigravityModels?: {
+    gemini?: string;
+    claude_gpt?: string;
+  };
+  autoCleanSession?: boolean;
 }
 
 export interface AppSettings {
@@ -355,6 +519,27 @@ export interface MultiLauncherApi {
   importLegacyCodexProfiles: (profileIds?: string[]) => Promise<{ importedCount: number }>;
   getAntigravityHansStatus: () => Promise<AntigravityHansStatus>;
   updateAntigravityHansOverlay: () => Promise<AntigravityHansStatus>;
+  getAllQuotas: (options?: { engine?: EngineType; profileIds?: string[] }) => Promise<ProfileQuotaSnapshot[]>;
+  getProfileQuota: (profileId: string) => Promise<ProfileQuotaSnapshot>;
+  listCodexAvailableModels: (profileId?: string) => Promise<CodexModelsCatalogResult>;
+  getPrewarmState: () => Promise<PrewarmConfigState>;
+  updatePrewarmToggles: (patch: {
+    codexPrewarmEnabled?: boolean;
+    antigravityPrewarmEnabled?: boolean;
+  }) => Promise<PrewarmConfigState>;
+  upsertPrewarmPolicy: (
+    input: UpsertPrewarmPolicyInput
+  ) => Promise<{ state: PrewarmConfigState; policy: PrewarmPolicy }>;
+  deletePrewarmPolicy: (policyId: string) => Promise<PrewarmConfigState>;
+  runPrewarmPolicyNow: (
+    policyId: string
+  ) => Promise<{ state: PrewarmConfigState; runs: PrewarmRunEntry[] }>;
+  runPrewarmForProfileNow: (input: RunProfilePrewarmInput) => Promise<{
+    state: PrewarmConfigState;
+    runs: PrewarmRunEntry[];
+    latestQuota: ProfileQuotaSnapshot;
+  }>;
+  syncPrewarmSchedules: () => Promise<PrewarmConfigState>;
 }
 
 declare global {
