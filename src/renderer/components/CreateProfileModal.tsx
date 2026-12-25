@@ -57,7 +57,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
   const [engine, setEngine] = useState<EngineType>(initialEngine);
   const [variant, setVariant] = useState<AntigravityVariant>("antigravity_app");
   const [name, setName] = useState<string>(
-    initialEngine === "antigravity" ? "anti-Work" : "cx-Work"
+    initialEngine === "antigravity" ? "agy-Work" : "cx-Work"
   );
   const [iconColor, setIconColor] = useState<string>(
     initialEngine === "antigravity" ? "#4F46E5" : "#10B981"
@@ -100,7 +100,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
       setModel("gemini-2.5-pro");
       setIconColor("#4F46E5");
       setName((prev) =>
-        prev === "Codex Work" ? "anti-Work" : switchEnginePrefix(prev, "antigravity")
+        prev === "Codex Work" ? "agy-Work" : switchEnginePrefix(prev, "antigravity")
       );
     } else {
       setAuthMode("chatgpt_account");
@@ -373,7 +373,7 @@ export const CreateProfileModal: React.FC<CreateProfileModalProps> = ({
                     onChange={(e) => setName(e.target.value)}
                     placeholder={
                       engine === "antigravity"
-                        ? t(lang, "例如：anti-工作号 / anti-ALA", "e.g. anti-Work")
+                        ? t(lang, "例如：agy-工作号 / agy-ALA", "e.g. agy-Work")
                         : t(lang, "例如：cx-yun / cx-工作号", "e.g. cx-Work")
                     }
                   />

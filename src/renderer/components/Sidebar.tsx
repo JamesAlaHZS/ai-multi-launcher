@@ -14,7 +14,7 @@ import type {
   ProfileRecord,
   RuntimeStatusItem
 } from "@shared/types";
-import { sortProfiles } from "@shared/profile-utils";
+import { getEnginePrefix, sortProfiles } from "@shared/profile-utils";
 import { AUTH_MODE_LABELS, t } from "../i18n";
 
 interface SidebarProps {
@@ -210,7 +210,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="profile-group-title">
                     <span className="profile-group-dot antigravity" />
                     <span>Antigravity</span>
-                    <span className="profile-group-prefix antigravity">anti-</span>
+                    <span className="profile-group-prefix antigravity">
+                      {getEnginePrefix("antigravity")}
+                    </span>
                   </div>
                   <span className="count-pill">{antigravityProfiles.length}</span>
                 </div>
@@ -223,7 +225,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div className="profile-group-title">
                     <span className="profile-group-dot codex" />
                     <span>Codex</span>
-                    <span className="profile-group-prefix codex">cx-</span>
+                    <span className="profile-group-prefix codex">
+                      {getEnginePrefix("codex")}
+                    </span>
                   </div>
                   <span className="count-pill">{codexProfiles.length}</span>
                 </div>

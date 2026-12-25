@@ -79,14 +79,17 @@ describe("Profile prefix normalization and engine ordering", () => {
     }
   });
 
-  it("normalizes anti- and cx- prefixes idempotently without duplicating prefixes", () => {
-    expect(normalizeProfileName("ALA", "antigravity")).toBe("anti-ALA");
-    expect(normalizeProfileName("YUN-ALA", "antigravity")).toBe("anti-YUN-ALA");
-    expect(normalizeProfileName("anti-ALA", "antigravity")).toBe("anti-ALA");
-    expect(normalizeProfileName("ANTI_work", "antigravity")).toBe("anti-work");
-    expect(normalizeProfileName("anti  James168", "antigravity")).toBe("anti-James168");
-    expect(normalizeProfileName("Antigravity Work", "antigravity")).toBe("anti-Antigravity Work");
-    expect(normalizeProfileName("anti", "antigravity")).toBe("anti");
+  it("normalizes agy- (including legacy anti-) and cx- prefixes idempotently without duplicating prefixes", () => {
+    expect(normalizeProfileName("ALA", "antigravity")).toBe("agy-ALA");
+    expect(normalizeProfileName("YUN-ALA", "antigravity")).toBe("agy-YUN-ALA");
+    expect(normalizeProfileName("agy-ALA", "antigravity")).toBe("agy-ALA");
+    expect(normalizeProfileName("AGY_work", "antigravity")).toBe("agy-work");
+    expect(normalizeProfileName("agy  James168", "antigravity")).toBe("agy-James168");
+    expect(normalizeProfileName("anti-aj-01", "antigravity")).toBe("agy-aj-01");
+    expect(normalizeProfileName("ANTI_work", "antigravity")).toBe("agy-work");
+    expect(normalizeProfileName("Antigravity Work", "antigravity")).toBe("agy-Antigravity Work");
+    expect(normalizeProfileName("agy", "antigravity")).toBe("agy");
+    expect(normalizeProfileName("anti", "antigravity")).toBe("agy");
 
     expect(normalizeProfileName("yun", "codex")).toBe("cx-yun");
     expect(normalizeProfileName("AY", "codex")).toBe("cx-AY");
@@ -98,36 +101,38 @@ describe("Profile prefix normalization and engine ordering", () => {
   });
 
   it("strips and switches prefixes cleanly and computes distinct avatar labels", () => {
+    expect(stripEnginePrefix("agy-YUN-ALA", "antigravity")).toBe("YUN-ALA");
     expect(stripEnginePrefix("anti-YUN-ALA", "antigravity")).toBe("YUN-ALA");
     expect(stripEnginePrefix("cx-yun", "codex")).toBe("yun");
     expect(stripEnginePrefix("Antigravity Work", "antigravity")).toBe("Antigravity Work");
 
+    expect(switchEnginePrefix("agy-Work", "codex")).toBe("cx-Work");
     expect(switchEnginePrefix("anti-Work", "codex")).toBe("cx-Work");
-    expect(switchEnginePrefix("cx-Work", "antigravity")).toBe("anti-Work");
+    expect(switchEnginePrefix("cx-Work", "antigravity")).toBe("agy-Work");
     expect(switchEnginePrefix("plain-name", "codex")).toBe("plain-name");
 
     expect(getProfileAvatarLabel({ name: "cx-yun", engine: "codex" })).toBe("Y");
-    expect(getProfileAvatarLabel({ name: "anti-James168", engine: "antigravity" })).toBe("J");
-    expect(getProfileAvatarLabel({ name: "anti-ALA", engine: "antigravity" })).toBe("A");
+    expect(getProfileAvatarLabel({ name: "agy-James168", engine: "antigravity" })).toBe("J");
+    expect(getProfileAvatarLabel({ name: "agy-ALA", engine: "antigravity" })).toBe("A");
   });
 
   it("sorts Antigravity profiles before Codex profiles, active before deleted, and naturally by name", () => {
     const unsorted = [
       makeStubProfile("codex-10", "cx-acc10", "codex"),
-      makeStubProfile("agy-del", "anti-AAA", "antigravity", "deleted"),
+      makeStubProfile("agy-del", "agy-AAA", "antigravity", "deleted"),
       makeStubProfile("codex-2", "cx-acc2", "codex"),
-      makeStubProfile("agy-yun", "anti-YUN-ALA", "antigravity"),
+      makeStubProfile("agy-yun", "agy-YUN-ALA", "antigravity"),
       makeStubProfile("codex-ay", "cx-AY", "codex"),
-      makeStubProfile("agy-ala", "anti-ALA", "antigravity"),
-      makeStubProfile("agy-james", "anti-James168", "antigravity")
+      makeStubProfile("agy-ala", "agy-ALA", "antigravity"),
+      makeStubProfile("agy-james", "agy-James168", "antigravity")
     ];
 
     const sorted = sortProfiles(unsorted);
     expect(sorted.map((p) => `${p.engine}:${p.status}:${p.name}`)).toEqual([
-      "antigravity:active:anti-ALA",
-      "antigravity:active:anti-James168",
-      "antigravity:active:anti-YUN-ALA",
-      "antigravity:deleted:anti-AAA",
+      "antigravity:active:agy-ALA",
+      "antigravity:active:agy-James168",
+      "antigravity:active:agy-YUN-ALA",
+      "antigravity:deleted:agy-AAA",
       "codex:active:cx-acc2",
       "codex:active:cx-acc10",
       "codex:active:cx-AY"
@@ -146,10 +151,10 @@ describe("Profile prefix normalization and engine ordering", () => {
             makeStubProfile("ala-2", "ala", "codex"),
             makeStubProfile("yun-2", "yun", "codex"),
             makeStubProfile("ay", "AY", "codex"),
-            makeStubProfile("antigravity-work-yun", "YUN-ALA", "antigravity"),
+            makeStubProfile("antigravity-work-yun", "anti-YUN-ALA", "antigravity"),
             makeStubProfile("ala", "ALA", "antigravity"),
             makeStubProfile("james", "james", "codex"),
-            makeStubProfile("antigravity-work", "James168", "antigravity")
+            makeStubProfile("antigravity-work", "anti-James168", "antigravity")
           ]
         },
         null,
@@ -160,9 +165,9 @@ describe("Profile prefix normalization and engine ordering", () => {
 
     const listed = await listProfiles(true);
     expect(listed.map((p) => ({ id: p.id, name: p.name, engine: p.engine }))).toEqual([
-      { id: "ala", name: "anti-ALA", engine: "antigravity" },
-      { id: "antigravity-work", name: "anti-James168", engine: "antigravity" },
-      { id: "antigravity-work-yun", name: "anti-YUN-ALA", engine: "antigravity" },
+      { id: "ala", name: "agy-ALA", engine: "antigravity" },
+      { id: "antigravity-work", name: "agy-James168", engine: "antigravity" },
+      { id: "antigravity-work-yun", name: "agy-YUN-ALA", engine: "antigravity" },
       { id: "ala-2", name: "cx-ala", engine: "codex" },
       { id: "ay", name: "cx-AY", engine: "codex" },
       { id: "james", name: "cx-james", engine: "codex" },
@@ -176,9 +181,9 @@ describe("Profile prefix normalization and engine ordering", () => {
     // Changes are persisted back to profiles.json
     const persisted = await loadRegistry();
     expect(persisted.profiles.map((p) => p.name)).toEqual([
-      "anti-ALA",
-      "anti-James168",
-      "anti-YUN-ALA",
+      "agy-ALA",
+      "agy-James168",
+      "agy-YUN-ALA",
       "cx-ala",
       "cx-AY",
       "cx-james",
@@ -207,13 +212,13 @@ describe("Profile prefix normalization and engine ordering", () => {
     expect(createdCodex.profile.id).toBe("cx-sharedname");
     expect(path.basename(createdCodex.launcherPath)).toBe("cx-SharedName.cmd");
 
-    expect(createdAgy.profile.name).toBe("anti-SharedName");
-    expect(createdAgy.profile.id).toBe("anti-sharedname");
-    expect(path.basename(createdAgy.launcherPath)).toBe("anti-SharedName.cmd");
+    expect(createdAgy.profile.name).toBe("agy-SharedName");
+    expect(createdAgy.profile.id).toBe("agy-sharedname");
+    expect(path.basename(createdAgy.launcherPath)).toBe("agy-SharedName.cmd");
 
     // Registry order puts Antigravity first even though Codex was created first
     const ordered = await listProfiles(true);
-    expect(ordered.map((p) => p.name)).toEqual(["anti-SharedName", "cx-SharedName"]);
+    expect(ordered.map((p) => p.name)).toEqual(["agy-SharedName", "cx-SharedName"]);
 
     // Renaming without prefix automatically re-applies prefix and cleans up old launcher file
     const oldLauncher = createdCodex.launcherPath;

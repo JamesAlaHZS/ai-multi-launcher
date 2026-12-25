@@ -172,7 +172,7 @@ export function slugifyProfileName(name: string): string {
 
 export function launcherFileName(profileName: string, engine: EngineType): string {
   const normalizedName = normalizeProfileName(profileName, engine);
-  const fallbackName = engine === "antigravity" ? "anti-Profile" : "cx-Profile";
+  const fallbackName = engine === "antigravity" ? "agy-Profile" : "cx-Profile";
   const safeName = normalizedName.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_").trim() || fallbackName;
   return getRuntimePlatform() === "win32" ? `${safeName}.cmd` : `${safeName}.app`;
 }

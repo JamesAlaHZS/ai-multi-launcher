@@ -1,7 +1,7 @@
 import type { EngineType, ProfileRecord } from "./types.js";
 
 export const ENGINE_NAME_PREFIX: Record<EngineType, string> = {
-  antigravity: "anti-",
+  antigravity: "agy-",
   codex: "cx-"
 };
 
@@ -10,9 +10,9 @@ export const ENGINE_SORT_ORDER: Record<EngineType, number> = {
   codex: 1
 };
 
-const ANTIGRAVITY_PREFIX_RE = /^anti[-_\s]+(.*)$/i;
+const ANTIGRAVITY_PREFIX_RE = /^(?:agy|anti)[-_\s]+(.*)$/i;
 const CODEX_PREFIX_RE = /^cx[-_\s]+(.*)$/i;
-const ANY_ENGINE_PREFIX_RE = /^(?:anti|cx)[-_\s]+(.*)$/i;
+const ANY_ENGINE_PREFIX_RE = /^(?:agy|anti|cx)[-_\s]+(.*)$/i;
 
 export function getEnginePrefix(engine: EngineType): string {
   return ENGINE_NAME_PREFIX[engine];
@@ -38,9 +38,10 @@ export function normalizeProfileName(rawName: string, engine: EngineType): strin
   if (!trimmed) return "";
 
   const prefix = ENGINE_NAME_PREFIX[engine];
-  const barePrefix = prefix.slice(0, -1); // "anti" | "cx"
+  const barePrefix = prefix.slice(0, -1); // "agy" | "cx"
 
-  if (trimmed.toLowerCase() === barePrefix) {
+  const lower = trimmed.toLowerCase();
+  if (lower === barePrefix || (engine === "antigravity" && lower === "anti")) {
     return barePrefix;
   }
 
@@ -67,7 +68,7 @@ export function switchEnginePrefix(rawName: string, targetEngine: EngineType): s
   }
 
   const lower = trimmed.toLowerCase();
-  if (lower === "anti" || lower === "cx") {
+  if (lower === "agy" || lower === "anti" || lower === "cx") {
     return ENGINE_NAME_PREFIX[targetEngine].slice(0, -1);
   }
 
