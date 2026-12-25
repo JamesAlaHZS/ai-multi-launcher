@@ -108,9 +108,11 @@ interface EngineAutoCardProps {
   config: EngineAutoPrewarmConfig;
   codexCatalog: CodexModelsCatalogResult | null;
   sweeping: boolean;
+  syncingSchedule: boolean;
   onToggleEnabled: (engine: EngineType, enabled: boolean) => Promise<void>;
   onSaveSettings: (config: EngineAutoPrewarmConfig) => Promise<void>;
   onSweepNow: (engine: EngineType) => Promise<void>;
+  onRetrySchedule: () => Promise<void>;
 }
 
 const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
@@ -119,9 +121,11 @@ const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
   config,
   codexCatalog,
   sweeping,
+  syncingSchedule,
   onToggleEnabled,
   onSaveSettings,
-  onSweepNow
+  onSweepNow,
+  onRetrySchedule
 }) => {
   const [draft, setDraft] = useState<EngineAutoPrewarmConfig>(config);
   const [saving, setSaving] = useState(false);
@@ -133,12 +137,13 @@ const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
   const isCodex = engine === "codex";
   const dirty = JSON.stringify(draft) !== JSON.stringify(config);
 
-  const chipClass =
-    config.schedulerState === "scheduled"
+  const chipClass = !config.enabled
+    ? "warn"
+    : config.schedulerState === "scheduled"
       ? "pass"
-      : config.schedulerState === "error"
-        ? "fail"
-        : "warn";
+      : config.schedulerState === "in_app_only"
+        ? "warn"
+        : "fail";
 
   return (
     <div className="auto-keepalive-card">
@@ -168,8 +173,8 @@ const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
               <span className={`status-chip ${chipClass}`} style={{ padding: "2px 8px", fontSize: 11 }}>
                 {config.enabled
                   ? config.schedulerState === "scheduled"
-                    ? t(lang, `每 ${config.intervalMinutes} 分钟自动巡检`, `Every ${config.intervalMinutes}m`)
-                    : t(lang, "已开启（应用内巡检）", "Enabled")
+                    ? t(lang, `后台计划任务 · 每 ${config.intervalMinutes} 分钟`, `Scheduled · Every ${config.intervalMinutes}m`)
+                    : t(lang, `应用内巡检 · 每 ${config.intervalMinutes} 分钟`, `In-app · Every ${config.intervalMinutes}m`)
                   : t(lang, "已关闭", "Off")}
               </span>
             </div>
@@ -318,7 +323,15 @@ const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
       <div className="auto-keepalive-footer">
         <div style={{ display: "flex", alignItems: "center", gap: 14, flexWrap: "wrap" }}>
           {isCodex ? (
-            <label className="checkbox-row" style={{ padding: 0 }}>
+            <label
+              className="checkbox-row"
+              style={{ padding: 0 }}
+              title={t(
+                lang,
+                "默认模板在 gpt-6-luna 上可命中 ~82% 共享前缀缓存（更省）；勾选精简模板可将原始输入从 ~14.3k 降到 ~9.9k tokens，但不命中默认前缀缓存。",
+                "Default template hits ~82% shared prefix cache on gpt-6-luna; compact template shrinks raw input from ~14.3k to ~9.9k tokens without default prefix cache."
+              )}
+            >
               <input
                 type="checkbox"
                 checked={draft.compactSystemPrompt}
@@ -326,7 +339,7 @@ const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
                   setDraft((prev) => ({ ...prev, compactSystemPrompt: e.target.checked }))
                 }
               />
-              <span>{t(lang, "精简系统模板（实验性·失败自动回退）", "Compact prompt (experimental)")}</span>
+              <span>{t(lang, "精简系统模板（省原始输入 · 失败自动回退）", "Compact prompt (auto-fallback)")}</span>
             </label>
           ) : (
             <label className="checkbox-row" style={{ padding: 0 }}>
@@ -350,22 +363,39 @@ const EngineAutoKeepAliveCard: React.FC<EngineAutoCardProps> = ({
           </label>
         </div>
 
-        <button
-          className={`btn ${dirty ? "btn-primary" : ""}`}
-          style={{ padding: "6px 12px", fontSize: 12.5 }}
-          disabled={!dirty || saving}
-          onClick={async () => {
-            setSaving(true);
-            try {
-              await onSaveSettings(draft);
-            } finally {
-              setSaving(false);
-            }
-          }}
-        >
-          <Save size={13} />
-          <span>{saving ? t(lang, "保存中...", "Saving...") : t(lang, "保存设置", "Save")}</span>
-        </button>
+        <div className="btn-group">
+          {config.enabled && config.schedulerState !== "scheduled" && (
+            <button
+              className="btn"
+              style={{ padding: "6px 12px", fontSize: 12.5 }}
+              disabled={syncingSchedule}
+              onClick={() => void onRetrySchedule()}
+            >
+              <ShieldCheck size={13} />
+              <span>
+                {syncingSchedule
+                  ? t(lang, "注册中...", "Registering...")
+                  : t(lang, "注册后台任务", "Register Task")}
+              </span>
+            </button>
+          )}
+          <button
+            className={`btn ${dirty ? "btn-primary" : ""}`}
+            style={{ padding: "6px 12px", fontSize: 12.5 }}
+            disabled={!dirty || saving}
+            onClick={async () => {
+              setSaving(true);
+              try {
+                await onSaveSettings(draft);
+              } finally {
+                setSaving(false);
+              }
+            }}
+          >
+            <Save size={13} />
+            <span>{saving ? t(lang, "保存中...", "Saving...") : t(lang, "保存设置", "Save")}</span>
+          </button>
+        </div>
       </div>
 
       <div className="auto-keepalive-status">
@@ -392,6 +422,7 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
   const [loadingQuotas, setLoadingQuotas] = useState(false);
   const [refreshingProfileId, setRefreshingProfileId] = useState<string | null>(null);
   const [sweepingEngine, setSweepingEngine] = useState<EngineType | null>(null);
+  const [syncingSchedule, setSyncingSchedule] = useState(false);
 
   const [engineTab, setEngineTab] = useState<"all" | EngineType>("all");
   const [codexCatalog, setCodexCatalog] = useState<CodexModelsCatalogResult | null>(null);
@@ -441,9 +472,14 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
   // Passive background refresh every 60s (0 quota cost) while panel is open
   useEffect(() => {
     const timer = setInterval(() => {
-      void window.multiLauncher
-        .getAllQuotas()
-        .then((res) => setQuotas(res))
+      void Promise.all([
+        window.multiLauncher.getAllQuotas(),
+        window.multiLauncher.getPrewarmState()
+      ])
+        .then(([nextQuotas, nextState]) => {
+          setQuotas(nextQuotas);
+          setPrewarmState(nextState);
+        })
         .catch(() => undefined);
     }, 60_000);
     return () => clearInterval(timer);
@@ -514,6 +550,23 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  async function handleRetrySchedule() {
+    setSyncingSchedule(true);
+    try {
+      const next = await window.multiLauncher.syncPrewarmSchedules();
+      setPrewarmState(next);
+      const activeMsg =
+        engineTab === "antigravity"
+          ? next.autoPrewarm.antigravity.schedulerMessage
+          : next.autoPrewarm.codex.schedulerMessage || next.autoPrewarm.antigravity.schedulerMessage;
+      onNotify(activeMsg || t(lang, "后台计划任务同步完成", "Background schedules synced"));
+    } catch (err) {
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSyncingSchedule(false);
     }
   }
 
@@ -875,9 +928,11 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                 config={prewarmState.autoPrewarm.codex}
                 codexCatalog={codexCatalog}
                 sweeping={sweepingEngine === "codex"}
+                syncingSchedule={syncingSchedule}
                 onToggleEnabled={handleToggleAutoPrewarm}
                 onSaveSettings={handleSaveAutoSettings}
                 onSweepNow={handleSweepNow}
+                onRetrySchedule={handleRetrySchedule}
               />
             )}
 
@@ -888,9 +943,11 @@ export const QuotaPrewarmView: React.FC<QuotaPrewarmViewProps> = ({
                 config={prewarmState.autoPrewarm.antigravity}
                 codexCatalog={codexCatalog}
                 sweeping={sweepingEngine === "antigravity"}
+                syncingSchedule={syncingSchedule}
                 onToggleEnabled={handleToggleAutoPrewarm}
                 onSaveSettings={handleSaveAutoSettings}
                 onSweepNow={handleSweepNow}
+                onRetrySchedule={handleRetrySchedule}
               />
             )}
           </div>

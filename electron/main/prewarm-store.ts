@@ -134,7 +134,9 @@ function normalizeEngineConfig(
         ? raw.message.trim().slice(0, 240)
         : base.message,
     schedulerState:
-      raw.schedulerState === "scheduled" || raw.schedulerState === "error"
+      raw.schedulerState === "scheduled" ||
+      raw.schedulerState === "in_app_only" ||
+      raw.schedulerState === "error"
         ? raw.schedulerState
         : "unscheduled"
   };

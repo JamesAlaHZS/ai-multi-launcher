@@ -315,3 +315,51 @@ export async function runAutoPrewarmSweepAllOrSingle(
   const quotas = await getAllQuotas();
   return { state: latestState, runs: allRuns, quotas };
 }
+
+let inAppStartupTimer: ReturnType<typeof setTimeout> | null = null;
+let inAppPollTimer: ReturnType<typeof setInterval> | null = null;
+
+async function tickInAppAutoPrewarm(now = new Date()): Promise<void> {
+  const state = await loadPrewarmState().catch(() => null);
+  if (!state) return;
+
+  for (const engine of ["codex", "antigravity"] as const) {
+    const cfg = state.autoPrewarm[engine];
+    if (!cfg.enabled) continue;
+    if (!isWithinActiveHours(cfg, now)) continue;
+    const intervalMs = Math.max(5, cfg.intervalMinutes) * 60_000;
+    const lastMs = cfg.lastSweepAt ? Date.parse(cfg.lastSweepAt) : NaN;
+    const due = !Number.isFinite(lastMs) || now.getTime() - lastMs >= intervalMs;
+    if (!due) continue;
+    await runEngineAutoPrewarmSweep(engine, { now }).catch(() => undefined);
+  }
+}
+
+/**
+ * Starts the built-in main-process keep-alive loop (runs every 60s while the manager is open).
+ * Works seamlessly both as a fallback when Windows Task Scheduler is unavailable and in tandem
+ * with Windows Task Scheduler (shared `lastSweepAt` + per-profile cooldown prevents duplicates).
+ */
+export function startInAppAutoPrewarmTimer(): void {
+  stopInAppAutoPrewarmTimer();
+  inAppStartupTimer = setTimeout(() => {
+    void tickInAppAutoPrewarm();
+  }, 8_000);
+  inAppStartupTimer.unref?.();
+
+  inAppPollTimer = setInterval(() => {
+    void tickInAppAutoPrewarm();
+  }, 60_000);
+  inAppPollTimer.unref?.();
+}
+
+export function stopInAppAutoPrewarmTimer(): void {
+  if (inAppStartupTimer) {
+    clearTimeout(inAppStartupTimer);
+    inAppStartupTimer = null;
+  }
+  if (inAppPollTimer) {
+    clearInterval(inAppPollTimer);
+    inAppPollTimer = null;
+  }
+}

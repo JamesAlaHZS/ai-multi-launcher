@@ -17,7 +17,9 @@ import {
 } from "../electron/main/prewarm-runner.js";
 import {
   buildWindowsAutoPrewarmTaskXml,
-  isWithinActiveHours
+  decodeWindowsConsoleOutput,
+  isWithinActiveHours,
+  syncEngineAutoPrewarmSchedule
 } from "../electron/main/prewarm-scheduler.js";
 import { loadPrewarmState } from "../electron/main/prewarm-store.js";
 import { createProfile } from "../electron/main/profile-service.js";
@@ -235,11 +237,14 @@ describe("Quota Guard & Automatic 5h Keep-Alive", () => {
       config: { engine: "codex", intervalMinutes: 15, wakeToRun: true },
       command: "F:\\CODEX-MULTI\\AI Multi Launcher\\AI Multi Launcher.exe",
       args: ["--run-auto-prewarm=codex"],
-      now: new Date(2026, 11, 25, 8, 0, 0)
+      now: new Date(2026, 11, 25, 8, 0, 0),
+      userId: "DESKTOP\\Alice"
     });
 
     expect(xml).toContain("<Interval>PT15M</Interval>");
     expect(xml).toContain("<WakeToRun>true</WakeToRun>");
+    expect(xml).toContain("<RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>");
+    expect(xml).toContain("<UserId>DESKTOP\\Alice</UserId>");
     expect(xml).toContain("--run-auto-prewarm=codex");
 
     expect(
@@ -254,6 +259,45 @@ describe("Quota Guard & Automatic 5h Keep-Alive", () => {
         new Date(2026, 11, 25, 3, 0, 0)
       )
     ).toBe(false);
+  });
+
+  it("decodes GBK Windows schtasks errors cleanly and handles UAC elevation + in-app fallback", async () => {
+    // GBK bytes for "错误: 拒绝访问。"
+    const gbkAccessDenied = Buffer.from([
+      0xb4, 0xed, 0xce, 0xf3, 0x3a, 0x20, 0xbe, 0xdc, 0xbe, 0xf8, 0xb7, 0xc3, 0xce, 0xca, 0xa1, 0xa3
+    ]);
+    const decoded = decodeWindowsConsoleOutput(gbkAccessDenied);
+    expect(decoded).toBe("错误: 拒绝访问。");
+    expect(decoded).not.toContain("\uFFFD");
+
+    const baseCfg = (await loadPrewarmState()).autoPrewarm.codex;
+    const enabledCfg = { ...baseCfg, enabled: true };
+
+    // Case 1: direct schtasks hits Access Denied (split-token admin) -> UAC RunAs succeeds
+    let elevatedCalled = 0;
+    const okRes = await syncEngineAutoPrewarmSchedule(enabledCfg, {
+      runDirect: async () => ({ exitCode: 1, stdout: "", stderr: decoded }),
+      runElevated: async () => {
+        elevatedCalled += 1;
+        return { exitCode: 0, stdout: "", stderr: "" };
+      }
+    });
+    expect(elevatedCalled).toBe(1);
+    expect(okRes.schedulerState).toBe("scheduled");
+    expect(okRes.schedulerMessage).toContain("Windows 后台计划任务已生效");
+
+    // Case 2: user declines UAC prompt -> clean fallback to in_app_only without garbled error
+    const declinedRes = await syncEngineAutoPrewarmSchedule(enabledCfg, {
+      runDirect: async () => ({ exitCode: 1, stdout: "", stderr: decoded }),
+      runElevated: async () => ({
+        exitCode: 1,
+        stdout: "",
+        stderr: "The operation was canceled by the user. (1223)"
+      })
+    });
+    expect(declinedRes.schedulerState).toBe("in_app_only");
+    expect(declinedRes.schedulerMessage).toContain("应用内自动巡检");
+    expect(declinedRes.schedulerMessage).not.toContain("\uFFFD");
   });
 
   it("auto-sweep activates ONLY stalled 5h accounts and skips active, weekly-exhausted, and Free accounts", async () => {

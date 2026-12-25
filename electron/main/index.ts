@@ -51,6 +51,8 @@ import {
   runAutoPrewarmSweepAllOrSingle,
   runEngineAutoPrewarmSweep,
   saveEngineAutoPrewarmConfig,
+  startInAppAutoPrewarmTimer,
+  stopInAppAutoPrewarmTimer,
   syncAllPrewarmSchedules
 } from "./quota-prewarm-service.js";
 import { stopProfileProcesses } from "./runtime.js";
@@ -323,6 +325,7 @@ app.whenReady().then(async () => {
   }
 
   await createMainWindow();
+  startInAppAutoPrewarmTimer();
 
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) {
@@ -332,6 +335,7 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  stopInAppAutoPrewarmTimer();
   stopAllHansMonitors();
 });
 

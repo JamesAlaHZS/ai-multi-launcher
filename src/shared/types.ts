@@ -385,7 +385,7 @@ export interface PrewarmPolicy {
   compactSystemPrompt: boolean;
   autoCleanSession: boolean;
   taskName?: string;
-  schedulerState: "unscheduled" | "scheduled" | "error";
+  schedulerState: "unscheduled" | "scheduled" | "in_app_only" | "error";
   schedulerMessage?: string;
   lastRunAt?: string | null;
   lastRunSummary?: string;
@@ -439,7 +439,7 @@ export interface EngineAutoPrewarmConfig {
   autoCleanSession: boolean;
   message: string;
   taskName?: string;
-  schedulerState: "unscheduled" | "scheduled" | "error";
+  schedulerState: "unscheduled" | "scheduled" | "in_app_only" | "error";
   schedulerMessage?: string;
   lastSweepAt?: string | null;
   lastSweepSummary?: string;
