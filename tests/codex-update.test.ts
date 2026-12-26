@@ -1,8 +1,9 @@
+import { matchesUserDataDir } from "../electron/main/runtime";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { needsCodexRestart, resolveCodexApp } from "../electron/main/paths";
+import { codexPackageCommand, needsCodexRestart, resolveCodexApp } from "../electron/main/paths";
 import { ensureWindowsAppxDesktopCache } from "../electron/main/windows-appx-cache";
 
 const installed = {
@@ -62,4 +63,23 @@ it("only asks for a restart when the running cache differs from the installed pa
   expect(needsCodexRestart(current, installed)).toBe(false);
   expect(needsCodexRestart(gui("portable"), installed)).toBe(false);
   expect(needsCodexRestart(current, null)).toBe(false);
+});
+
+it("uses only the registered package alias and requires cached instances to restart", () => {
+  const desktopAlias = path.join(root, "chatgpt-desktop.exe");
+  fs.writeFileSync(desktopAlias, "");
+  const pkg = { ...installed, desktopAlias };
+  expect(codexPackageCommand(installed.executablePath, pkg)).toBe(desktopAlias);
+  expect(codexPackageCommand(gui("portable"), pkg)).toBeNull();
+  expect(codexPackageCommand(installed.executablePath, installed)).toBeNull();
+  const cached = path.join(root, "WindowsAppsCache", pkg.packageFullName, "app", "ChatGPT.exe");
+  expect(needsCodexRestart(cached, pkg)).toBe(true);
+  fs.unlinkSync(desktopAlias);
+  expect(() => codexPackageCommand(installed.executablePath, pkg)).toThrow("chatgpt-desktop.exe");
+});
+
+it("never confuses profiles sharing a directory prefix", () => {
+  const cmd = 'ChatGPT.exe "--user-data-dir=C:/Codex Profiles/ala-2" --flag';
+  expect(matchesUserDataDir(cmd, "C:/Codex Profiles/ala")).toBe(false);
+  expect(matchesUserDataDir(cmd, "C:/Codex Profiles/ala-2")).toBe(true);
 });

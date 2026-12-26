@@ -123,8 +123,8 @@ export const App: React.FC = () => {
         res.codexRestartRequired
           ? t(
               lang,
-              "已唤起原窗口。请完全退出此 Codex 实例后重新打开，以使用已安装的版本。",
-              "Focused the existing window. Quit this Codex instance fully and reopen it to use the installed version."
+              "已唤起原窗口。请完全退出此 Codex 实例后重新打开，以应用新的启动方式。",
+              "Focused the existing window. Quit this Codex instance fully and reopen it to apply the updated launch method."
             )
           : res.focusedExisting
             ? t(

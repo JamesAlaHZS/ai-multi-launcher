@@ -1,3 +1,4 @@
+import { CODEX_EFFORTS } from "../../shared/types";
 import React, { useEffect, useState } from "react";
 import {
   ArchiveRestore,
@@ -675,10 +676,15 @@ export const ProfileDetailView: React.FC<ProfileDetailViewProps> = ({
                     value={reasoningEffort}
                     onChange={(e) => setReasoningEffort(e.target.value as ReasoningEffort)}
                   >
-                    <option value="low">Low</option>
-                    <option value="medium">Medium</option>
-                    <option value="high">High</option>
+                    {CODEX_EFFORTS.map((effort) => (
+                      <option key={effort} value={effort}>
+                        {effort === "xhigh" ? "Extra High" : effort[0].toUpperCase() + effort.slice(1)}
+                      </option>
+                    ))}
                   </select>
+                  {reasoningEffort === "ultra" && (
+                    <small>{t(lang, "Ultra 需要模型和账号支持。此设置仅指定默认值，不会解锁客户端选项。", "Ultra requires model and account support. This sets a default and does not unlock the desktop option.")}</small>
+                  )}
                 </div>
               )}
             </div>

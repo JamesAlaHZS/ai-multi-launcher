@@ -9,7 +9,7 @@
 ## 它解决什么问题
 
 - **多 Google 账号同时在线**：在不同 Antigravity 窗口登录个人号、工作号或企业号，通过独立的 `--user-data-dir`、`.gemini` 目录与专属系统凭据域（`ANTIGRAVITY_CREDENTIAL_SCOPE`）彻底解决 Windows 凭据管理器 / macOS Keychain 互相覆盖串号的问题。
-- **双引擎统一工作台**：一个管理器同时纳管 **Antigravity 2.0**、**Antigravity IDE** 与 **Codex / ChatGPT Desktop**（含 Windows Store `WindowsApps` 沙盒包自动提取缓存）。
+- **双引擎统一工作台**：一个管理器同时纳管 **Antigravity 2.0**、**Antigravity IDE** 与 **Codex / ChatGPT Desktop**（Windows 商店版优先使用官方执行别名）。
 - **认证与网关自由切换**：
   - **Antigravity**：支持 `Google 账号独立登录 (OAuth)`、`Gemini 官方 API Key`、`自定义 LLM Gateway / 反代（AGY_LLM_GATEWAY_*）`、独立 HTTP/HTTPS 代理及指定 WSL 发行版绑定。
   - **Codex**：支持 `ChatGPT 账号独立登录`、`OpenAI 官方 API Key`、`第三方 Responses 兼容接口`。
@@ -29,6 +29,14 @@
 | 系统钥匙串 / 凭据隔离 | 强制启用独立文件令牌存储（绕过全局 `gemini:antigravity` Windows 凭据管理器 / Keychain 串号）+ 独立 `ANTIGRAVITY_CREDENTIAL_SCOPE` | 独立 `auth.json` 与 Chromium Profile Cookie 隔离 |
 | 开发工具链保持 | 保留真实 `APPDATA` / `LOCALAPPDATA` 并自动关联 `.ssh`、`.gitconfig` | 继承 `AGENTS.md`、`mcp.json`、`skills`、`plugins` |
 | 本地密钥保护 | AES-256-GCM 本地主密钥加密存储，日志与诊断自动脱敏 | AES-256-GCM 本地主密钥加密存储，日志与诊断自动脱敏 |
+
+## Windows 上的 Codex、Skydive 和 Ultra
+
+已注册的 Codex 商店包提供 `chatgpt-desktop.exe` 时，助手通过该包专属的执行别名启动，各实例继续使用独立的 `CODEX_HOME` 和浏览器用户数据目录。旧缓存进程需要完全退出后重新打开。尚未完成注册的新版包或缺少此入口的旧包仍可能使用缓存，缓存进程没有 Windows 程序包身份。
+
+如果官方版也提示 Windows 拒绝 Skydive 的 UIAccess，请检查应用包是否实际装在非系统盘。即使安装路径以 C 盘开头，它也可能指向另一块盘。可在 Windows 设置的“应用 → 已安装的应用”中移动主应用到系统盘。无需手动搬动多开账号目录。
+
+助手中的推理强度设置控制配置文件的默认值。选择 Ultra 前请确认模型支持该档位。Codex 桌面端还会根据账号的多智能体功能开关和桌面设置过滤可见选项。
 
 ## 快速开始（本地开发与打包）
 

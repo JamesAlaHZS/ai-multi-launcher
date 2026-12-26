@@ -2,7 +2,8 @@ import path from "node:path";
 import type {
   CodexAuthMode,
   LegacyCodexProfileCandidate,
-  ProfileRecord
+  ProfileRecord,
+  ReasoningEffort
 } from "../../src/shared/types.js";
 import { normalizeProfileName } from "../../src/shared/profile-utils.js";
 import { pathExists, readJsonFile } from "./fs-utils.js";
@@ -33,7 +34,7 @@ interface LegacyCodexProfileRaw {
     baseUrl?: string;
     envKeyName?: string;
     model?: string;
-    reasoningEffort?: "low" | "medium" | "high";
+    reasoningEffort?: ReasoningEffort;
   };
   auth?: {
     mode?: string;

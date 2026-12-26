@@ -62,13 +62,14 @@ async function listSystemProcesses(): Promise<ProcessRow[]> {
 export function matchesUserDataDir(command: string, userDataDir: string): boolean {
   const normCmd = command.replace(/\\/g, "/").toLowerCase();
   const normDir = userDataDir.replace(/\\/g, "/").toLowerCase();
-  return (
-    normCmd.includes(`--user-data-dir=${normDir}`) ||
-    normCmd.includes(`--user-data-dir="${normDir}"`) ||
-    normCmd.includes(`--user-data-dir='${normDir}'`) ||
-    normCmd.includes(`--user-data-dir ${normDir}`) ||
-    normCmd.includes(`--user-data-dir "${normDir}"`)
-  );
+  // Do not wake or operate on "ala-2" when the requested profile is "ala".
+  const match = /(?:^|\s)"?--user-data-dir(?:=|\s+)["']?/.exec(normCmd);
+  if (!match) return false;
+  const value = normCmd.slice(match.index + match[0].length);
+  if (!value.startsWith(normDir)) return false;
+  const end = value.charAt(normDir.length);
+  const quote = match[0].match(/["']/)?.[0];
+  return quote ? end === quote : !end || /\s/.test(end);
 }
 
 export function isSidecarOrShellHelper(command: string, processName?: string | null): boolean {

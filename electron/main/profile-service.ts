@@ -61,6 +61,7 @@ import { generateProfileLauncher, getProfileLogDir } from "./launcher.js";
 import {
   findWindowsCodexAppxDesktopApp,
   needsCodexRestart,
+  codexPackageCommand,
   getDefaultAntigravityUserDataDir,
   getDefaultCodexHome,
   getDefaultGeminiDir,
@@ -550,11 +551,13 @@ export async function openProfile(
             isWindowsAppsPath(executablePath) ||
             !isWindowsCodexGuiExecutable(executablePath))
         ) {
-          await log("resolving Windows AppX desktop cache", { requested: executablePath });
-          const cached = await ensureWindowsAppxDesktopCache(installedAppx ?? undefined);
-          if (cached) {
-            executablePath = cached.cachedExecutablePath;
-            await log("using Windows AppX cached binary", { executablePath });
+          if (!installedAppx?.desktopAlias) {
+            await log("resolving Windows AppX desktop cache", { requested: executablePath });
+            const cached = await ensureWindowsAppxDesktopCache(installedAppx ?? undefined);
+            if (cached) {
+              executablePath = cached.cachedExecutablePath;
+              await log("using Windows AppX cached binary", { executablePath });
+            }
           }
         }
       }
@@ -565,6 +568,13 @@ export async function openProfile(
         );
       }
       launchSpec = buildCodexLaunchSpec(profile, executablePath, secretKey);
+      const packageCommand = codexPackageCommand(executablePath, installedAppx);
+      if (packageCommand) {
+        // Keep the real app directory as cwd and pass the isolated environment unchanged.
+        launchSpec.command = packageCommand;
+        codexWindowsAppUserModelId = null;
+        await log("using Windows package execution alias", { packageCommand });
+      }
     }
 
     await generateProfileLauncher(profile);

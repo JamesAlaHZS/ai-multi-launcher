@@ -30,6 +30,19 @@ describe("Codex Isolation & Legacy Profile Import", () => {
     }
   });
 
+  it("writes an explicit Ultra default only to the selected account", async () => {
+    const { profile } = await createProfile({
+      name: "Ultra test",
+      engine: "codex",
+      authMode: "chatgpt_account",
+      inheritDefaultConfig: false,
+      provider: { displayName: "ChatGPT", model: "gpt-6.3-astra", reasoningEffort: "ultra" }
+    });
+    const config = await fs.readFile(path.join(profile.paths.profileHome, "config.toml"), "utf8");
+    expect(config).toContain('model_reasoning_effort = "ultra"');
+    expect(config).not.toContain("multi_agent");
+  });
+
   it("writes isolated config.toml, auth.json, and sets CODEX_ELECTRON_USER_DATA_PATH", async () => {
     const { profile } = await createProfile({
       name: "Su8 Proxy",

@@ -397,6 +397,7 @@ export function isWindowsCodexGuiExecutable(candidatePath: string): boolean {
 }
 
 export interface WindowsAppxInfo {
+  desktopAlias?: string;
   packageName: string;
   packageFullName: string;
   packageFamilyName: string;
@@ -467,11 +468,20 @@ public static class StagedPackage {
         $ns = New-Object System.Xml.XmlNamespaceManager($manifest.NameTable)
         $ns.AddNamespace('f', $manifest.DocumentElement.NamespaceURI)
         $appId = $manifest.SelectSingleNode('/f:Package/f:Applications/f:Application', $ns).Id
+        $aliasPath = $null
+        if ($pkg.PackageFullName -eq $fullName -and $pkg.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0') {
+          $alias = $manifest.SelectSingleNode("/f:Package/f:Applications/f:Application[@Id='App']//*[local-name()='ExecutionAlias' and @Alias='chatgpt-desktop.exe']", $ns)
+          if ($alias) {
+            $aliases = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'Microsoft\WindowsApps'
+            $aliasPath = Join-Path (Join-Path $aliases $pkg.PackageFamilyName) 'chatgpt-desktop.exe'
+          }
+        }
         foreach ($name in 'app\ChatGPT.exe','ChatGPT.exe','app\Codex.exe','Codex.exe') {
           $candidate = Join-Path $location $name
           $file = Get-Item -LiteralPath $candidate -ErrorAction SilentlyContinue
           if (!$file -or $file.Length -lt 204800) { continue }
           [PSCustomObject]@{
+            DesktopAlias = $aliasPath
             PackageName = $pkg.Name
             PackageFullName = $fullName
             PackageFamilyName = $pkg.PackageFamilyName
@@ -496,6 +506,7 @@ public static class StagedPackage {
       return null;
     }
     return {
+      desktopAlias: parsed.DesktopAlias ?? undefined,
       packageName: parsed.PackageName,
       packageFullName: parsed.PackageFullName,
       packageFamilyName: parsed.PackageFamilyName,
@@ -509,9 +520,23 @@ public static class StagedPackage {
   }
 }
 
+// The package-scoped execution alias grants MSIX identity. Spawning the
+// WindowsApps binary itself (even from its original location) does not.
+export function codexPackageCommand(gui: string, appx: WindowsAppxInfo | null): string | null {
+  if (!appx?.desktopAlias || gui.toLowerCase() !== appx.executablePath.toLowerCase()) return null;
+  // Node existsSync follows the AppExecLink reparse point and returns false.
+  try {
+    fs.lstatSync(appx.desktopAlias);
+  } catch {
+    throw new Error("请在 Windows 设置的“应用执行别名”中启用 ChatGPT Desktop (chatgpt-desktop.exe)，再重新打开实例。");
+  }
+  return appx.desktopAlias;
+}
+
 export function needsCodexRestart(executable: string, installed: WindowsAppxInfo | null): boolean {
   const cached = executable.match(/[\\/]WindowsAppsCache[\\/]([^\\/]+)[\\/]app[\\/]/i)?.[1];
   if (!installed || !cached) return false;
+  if (installed.desktopAlias) return true;
   return cached.toLowerCase().startsWith(installed.packageName.toLowerCase() + "_") &&
     cached.toLowerCase() !== installed.packageFullName.toLowerCase();
 }

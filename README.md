@@ -13,7 +13,7 @@ Run multiple isolated AI desktop client instances side-by-side on Windows and ma
   - Dedicated `.gemini` directory (`ANTIGRAVITY_GEMINI_DIR` + scoped `HOME`/`USERPROFILE` while preserving real `APPDATA`/`LOCALAPPDATA` and linking `.ssh` & `.gitconfig`).
   - Dedicated per-profile file-based OAuth token storage (bypassing the shared global `gemini:antigravity` OS Keyring entry in Windows Credential Manager / macOS Keychain) + dedicated `ANTIGRAVITY_CREDENTIAL_SCOPE=agy-profile-<id>` for plugin credentials.
 - **Unified Dual-Engine Workspace**:
-  - Manage **Antigravity 2.0**, **Antigravity IDE**, and **Codex / ChatGPT Desktop** (including automatic Microsoft Store `WindowsApps` cache extraction on Windows) in one app.
+  - Manage **Antigravity 2.0**, **Antigravity IDE**, and **Codex / ChatGPT Desktop** (including Microsoft Store app execution aliases on Windows) in one app.
 - **Flexible Auth & Custom Gateways**:
   - **Antigravity**: Google Account OAuth Login, Official `GEMINI_API_KEY`, or Custom LLM Gateway (`AGY_LLM_GATEWAY_*`), plus per-profile proxy & WSL distro binding.
   - **Codex**: ChatGPT Account Login, Official `OPENAI_API_KEY`, or Third-Party `responses`-compatible Base URL.
@@ -26,6 +26,14 @@ Run multiple isolated AI desktop client instances side-by-side on Windows and ma
   - One-switch automatic 5-hour window keep-alive powered by Windows Task Scheduler (`WakeToRun` + headless `--run-auto-prewarm=<engine>`, with automatic in-app keep-alive timer fallback), dynamic lightweight model selection (`gpt-6-luna` + `low` effort by default), optional compact system prompt override with automatic fallback, automatic skip for already-active / non-5h / weekly-exhausted accounts, and zero chat-history clutter (`--ephemeral` for Codex; automatic `agy conversations clean <id> --yes` for Antigravity). Antigravity auto-prewarm is off by default and toggleable per engine.
 - **Security by Default**:
   - API keys encrypted locally via **AES-256-GCM** (`0600` master key). Diagnostics and launch logs automatically redact sensitive fields.
+
+## Codex on Windows
+
+The launcher prefers the registered package’s `chatgpt-desktop.exe` alias, keeping each profile’s `CODEX_HOME` and browser data separate. Quit cached instances fully before reopening. Staged updates awaiting registration and older packages without the alias may still use a cache without package identity.
+
+If Windows denies Skydive UIAccess even in the official app, check the physical installation drive. A path under WindowsApps may be a junction. Windows Settings can move the app to the system drive independently of launcher profiles.
+
+The reasoning effort selector sets a profile default. Ultra requires model support. The desktop picker also checks desktop settings and multi-agent availability for the account.
 
 ## Development & Packaging
 

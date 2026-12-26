@@ -6,7 +6,8 @@ export type AntigravityAuthMode = "google_account" | "gemini_api_key" | "custom_
 export type CodexAuthMode = "chatgpt_account" | "official_openai" | "third_party_responses";
 export type ProfileAuthMode = AntigravityAuthMode | CodexAuthMode;
 
-export type ReasoningEffort = "low" | "medium" | "high";
+export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export type ReasoningEffort = typeof CODEX_EFFORTS[number];
 export type LanguageCode = "zh-CN" | "en";
 
 export interface ProfilePaths {
