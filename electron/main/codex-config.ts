@@ -1,3 +1,5 @@
+import { parse, stringify } from "smol-toml";
+import { isDeepStrictEqual } from "node:util";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -83,39 +85,55 @@ export async function writeCodexConfig(
     await createCodexConfigBackup(profile, configPath);
   }
 
-  let extraContent = "";
+  const generated = renderCodexConfigToml(profile);
+  let content = generated;
   if (options.preserveExtraSections && (await pathExists(configPath))) {
     const existing = await fs.readFile(configPath, "utf8");
-    const preservedLines = extractPreservedTomlSections(existing);
-    if (preservedLines) {
-      extraContent = `\n${preservedLines}\n`;
-    }
+    content = mergeCodexSettings(existing, generated);
   }
-
-  await fs.writeFile(configPath, `${renderCodexConfigToml(profile)}${extraContent}`, {
-    encoding: "utf8",
-    mode: 0o600
-  });
+  if (!(await pathExists(configPath)) || (await fs.readFile(configPath, "utf8")) !== content) {
+    await fs.writeFile(configPath, content, { encoding: "utf8", mode: 0o600 });
+  }
   return configPath;
 }
 
-function extractPreservedTomlSections(tomlText: string): string {
-  const lines = tomlText.split(/\r?\n/);
-  const kept: string[] = [];
-  let inTable = false;
-  let skipTable = false;
-
-  for (const line of lines) {
-    const trimmed = line.trim();
-    if (/^\[.+\]$/.test(trimmed)) {
-      inTable = true;
-      skipTable = trimmed.startsWith("[model_providers.");
-    }
-    if (inTable && !skipTable) {
-      kept.push(line);
-    }
+// Only replace the launcher-owned model keys and proxy table. Check the parsed
+// result before writing so a multiline string cannot be mistaken for a header.
+export function mergeCodexSettings(existing: string, generated: string): string {
+  const text = existing.replace(/^\uFEFF/, "");
+  const expected = parse(text);
+  const managed = parse(generated);
+  for (const key of ["model", "model_reasoning_effort", "model_provider"]) {
+    delete expected[key];
+    if (Object.hasOwn(managed, key)) expected[key] = managed[key];
   }
-  return kept.join("\n").trim();
+  const providers = expected.model_providers;
+  if (providers && typeof providers === "object" && "proxy" in providers) {
+    delete providers.proxy;
+    if (!Object.keys(providers).length) delete expected.model_providers;
+  }
+  if (managed.model_providers) {
+    expected.model_providers = Object.assign(Object.create(null), expected.model_providers, managed.model_providers);
+  }
+
+  const root: string[] = [];
+  const tables: string[] = [];
+  let section = false;
+  let proxy = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*\[.+\]\s*(?:#.*)?$/.test(line)) {
+      section = true;
+      proxy = /^\s*\[\s*model_providers\s*\.\s*proxy\s*\]\s*(?:#.*)?$/.test(line);
+    }
+    if (proxy || (!section && /^\s*(model|model_reasoning_effort|model_provider)\s*=/.test(line))) continue;
+    (section ? tables : root).push(line);
+  }
+  const nl = text.includes("\r\n") ? "\r\n" : "\n";
+  const [model, proxyTable] = generated.split("\n\n");
+  const merged = [model, root.join("\n").trim(), proxyTable, tables.join("\n").trimEnd()]
+    .filter(Boolean).join("\n\n").replace(/\n/g, nl) + nl;
+  if (!isDeepStrictEqual(parse(merged), expected)) throw new Error("无法安全合并 Codex 配置，已保留原文件。");
+  return merged;
 }
 
 export async function writeCodexAuth(profile: ProfileRecord, apiKey: string): Promise<string> {
@@ -155,7 +173,14 @@ export async function inheritDefaultCodexResources(
   const defaultToml = path.join(sourceCodexHome, "config.toml");
   const targetToml = path.join(profile.paths.profileHome, "config.toml");
   if ((await pathExists(defaultToml)) && !(await pathExists(targetToml))) {
-    await fs.copyFile(defaultToml, targetToml);
+    // Inherit tables only. Never bring another profile's root credentials,
+    // provider definitions or model selection into a newly created account.
+    const source = parse((await fs.readFile(defaultToml, "utf8")).replace(/^\uFEFF/, ""));
+    const inherited = stringify(Object.fromEntries(Object.entries(source).filter(([key, value]) =>
+      key !== "model_providers" && value && typeof value === "object" &&
+      !Array.isArray(value) && !(value instanceof Date)
+    )));
+    await fs.writeFile(targetToml, inherited, { flag: "wx", mode: 0o600 });
     copied.push("config.toml (sections)");
   }
   return copied;

@@ -6,7 +6,7 @@ import type { ProfileRecord } from "../../src/shared/types.js";
 import { buildAntigravityLaunchSpec } from "./antigravity-config.js";
 import { findExecutable, type ExecutableLookupResult } from "./executable-lookup.js";
 import { fileExistsSync } from "./fs-utils.js";
-import { getLocalAppDataDir, getRealHomeDir, getRuntimePlatform } from "./paths.js";
+import { findWindowsCodexAppxDesktopApp, getLocalAppDataDir, getRealHomeDir, getRuntimePlatform } from "./paths.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -139,6 +139,15 @@ export async function resolveCodexCliExecutable(
   const trimmed = preferredPath?.trim();
   if (trimmed && fileExistsSync(trimmed)) {
     return { path: trimmed, version: await readBinaryVersion(trimmed) };
+  }
+
+  // Store upgrades leave old extracted CLIs behind. Use the same package as the GUI.
+  if (getRuntimePlatform() === "win32" && !process.env.MULTI_LAUNCHER_HOME_OVERRIDE) {
+    const app = findWindowsCodexAppxDesktopApp();
+    if (app) {
+      const bundled = path.join(path.dirname(app.executablePath), "resources", "codex.exe");
+      if (fileExistsSync(bundled)) return { path: bundled, version: await readBinaryVersion(bundled) };
+    }
   }
 
   // Prefer native codex.exe bundled by Codex Desktop over npm .cmd wrappers on Windows

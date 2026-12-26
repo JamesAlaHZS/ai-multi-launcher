@@ -1,3 +1,5 @@
+import { ensureCodexWindowsSandbox } from "./codex-windows-sandbox.js";
+import { resolveCodexCliExecutable } from "./cli-resolver.js";
 import { spawn } from "node:child_process";
 import nodeFs from "node:fs";
 import fs from "node:fs/promises";
@@ -570,6 +572,11 @@ export async function openProfile(
       launchSpec = buildCodexLaunchSpec(profile, executablePath, secretKey);
       const packageCommand = codexPackageCommand(executablePath, installedAppx);
       if (packageCommand) {
+        if (!runningPrimary) {
+          const status = await ensureCodexWindowsSandbox(profile, executablePath)
+            .catch((error: unknown) => error instanceof Error ? error.name : "error");
+          await log("checked Codex Windows sandbox", { status });
+        }
         // Keep the real app directory as cwd and pass the isolated environment unchanged.
         launchSpec.command = packageCommand;
         codexWindowsAppUserModelId = null;
@@ -1188,8 +1195,7 @@ export async function testSavedProfileProvider(input: {
   if (profile.engine === "codex" && profile.auth.mode === "chatgpt_account") {
     const result = await testProviderConnection({ engine: profile.engine, authMode: profile.auth.mode });
     if (!result.ok && profile.paths.profileHome) {
-      const cli = path.join(path.dirname(profile.paths.appPath), "resources", "codex.exe");
-      const executable = path.isAbsolute(cli) && await pathExists(cli) ? cli : "codex";
+      const executable = (await resolveCodexCliExecutable()).path ?? "codex";
       const quote = (value: string) => "'" + value.replace(/['‘’‚‛]/g, "''") + "'";
       result.deviceLoginCommand = [
         "$env:CODEX_HOME = " + quote(profile.paths.profileHome),

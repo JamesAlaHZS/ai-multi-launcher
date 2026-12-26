@@ -31,6 +31,8 @@ Run multiple isolated AI desktop client instances side-by-side on Windows and ma
 
 The launcher prefers the registered package’s `chatgpt-desktop.exe` alias, keeping each profile’s `CODEX_HOME` and browser data separate. Quit cached instances fully before reopening. Staged updates awaiting registration and older packages without the alias may still use a cache without package identity.
 
+When opening an isolated Store profile without an explicit `prefer_mxc` preference and with an elevated or unspecified Windows sandbox, the launcher tests MXC using the bundled CLI in a temporary directory. Only a confirmed MXC run enables `features.prefer_mxc`. The original configuration is backed up under the profile’s `backups` directory. Explicit preferences are preserved.
+
 If Windows denies Skydive UIAccess even in the official app, check the physical installation drive. A path under WindowsApps may be a junction. Windows Settings can move the app to the system drive independently of launcher profiles.
 
 The reasoning effort selector sets a profile default. Ultra requires model support. The desktop picker also checks desktop settings and multi-agent availability for the account.
