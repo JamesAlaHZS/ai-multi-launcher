@@ -2,7 +2,6 @@ import fs from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { createRequire } from "node:module";
-import { pathExists } from "./fs-utils.js";
 import {
   APP_NAME,
   findWindowsCodexAppxDesktopApp,
@@ -116,11 +115,12 @@ async function copyDirectoryWithStreams(
   await Promise.all(workers);
 }
 
-export async function ensureWindowsAppxDesktopCache(): Promise<CachedWindowsAppx | null> {
+export async function ensureWindowsAppxDesktopCache(
+  appx = findWindowsCodexAppxDesktopApp()
+): Promise<CachedWindowsAppx | null> {
   if (getRuntimePlatform() !== "win32") {
     return null;
   }
-  const appx = findWindowsCodexAppxDesktopApp();
   if (!appx) {
     return null;
   }
@@ -173,23 +173,8 @@ export async function ensureWindowsAppxDesktopCache(): Promise<CachedWindowsAppx
     };
   } catch (err) {
     await nativeFs.promises.rm(tempPath, { recursive: true, force: true }).catch(() => undefined);
-    // 3. Fallback to any compatible valid older cached version across candidate roots
-    for (const root of candidateRoots) {
-      if (!(await pathExists(root))) continue;
-      const entries = await nativeFs.promises.readdir(root, { withFileTypes: true });
-      for (const entry of entries.sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }))) {
-        if (!entry.isDirectory() || !entry.name.startsWith(`${appx.packageName}_`)) continue;
-        const fallbackDir = path.join(root, entry.name, "app");
-        const fallbackExe = await resolveValidCachedGuiExecutable(fallbackDir, exeBaseName, nativeFs);
-        if (fallbackExe) {
-          return {
-            ...appx,
-            cachedAppPath: fallbackDir,
-            cachedExecutablePath: fallbackExe
-          };
-        }
-      }
-    }
-    throw err;
+    throw new Error(
+      `无法缓存 ${appx.packageFullName}，已取消启动以避免使用旧版。请等待商店更新完成后重试。\n${String(err)}`
+    );
   }
 }

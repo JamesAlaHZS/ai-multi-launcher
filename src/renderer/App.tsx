@@ -120,17 +120,23 @@ export const App: React.FC = () => {
     try {
       const res = await window.multiLauncher.openProfile(profileId);
       notify(
-        res.focusedExisting
+        res.codexRestartRequired
           ? t(
               lang,
-              `已唤起运行中的隔离窗口${res.pid ? ` (PID ${res.pid})` : ""}`,
-              `Focused running instance${res.pid ? ` (PID ${res.pid})` : ""}`
+              "已唤起原窗口。请完全退出此 Codex 实例后重新打开，以使用已安装的版本。",
+              "Focused the existing window. Quit this Codex instance fully and reopen it to use the installed version."
             )
-          : t(
-              lang,
-              `已启动隔离窗口${res.pid ? ` (PID ${res.pid})` : ""}`,
-              `Launched isolated instance${res.pid ? ` (PID ${res.pid})` : ""}`
-            )
+          : res.focusedExisting
+            ? t(
+                lang,
+                `已唤起运行中的隔离窗口${res.pid ? ` (PID ${res.pid})` : ""}`,
+                `Focused running instance${res.pid ? ` (PID ${res.pid})` : ""}`
+              )
+            : t(
+                lang,
+                `已启动隔离窗口${res.pid ? ` (PID ${res.pid})` : ""}`,
+                `Launched isolated instance${res.pid ? ` (PID ${res.pid})` : ""}`
+              )
       );
       const rtNow = await window.multiLauncher.getRuntimeStatus();
       setRuntimeItems(rtNow);

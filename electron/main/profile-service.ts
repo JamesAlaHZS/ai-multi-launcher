@@ -60,6 +60,7 @@ import { ensureDir, pathExists } from "./fs-utils.js";
 import { generateProfileLauncher, getProfileLogDir } from "./launcher.js";
 import {
   findWindowsCodexAppxDesktopApp,
+  needsCodexRestart,
   getDefaultAntigravityUserDataDir,
   getDefaultCodexHome,
   getDefaultGeminiDir,
@@ -364,7 +365,7 @@ export async function updateProfile(
 export async function openProfile(
   profileId: string,
   options: { elevatedWorker?: boolean; remoteDebuggingPort?: number } = {}
-): Promise<{ pid: number | null; focusedExisting?: boolean }> {
+): Promise<{ pid: number | null; focusedExisting?: boolean; codexRestartRequired?: boolean }> {
   const profile = await mustFindProfile(profileId);
   const log = await createLaunchLogger(profile);
 
@@ -397,6 +398,7 @@ export async function openProfile(
       cwd: string;
       env: NodeJS.ProcessEnv;
     };
+    let codexRestartRequired = false;
     let codexWindowsAppUserModelId: string | null = null;
     let hansDebugPort: number | undefined;
     const settings = await getSettings();
@@ -536,9 +538,10 @@ export async function openProfile(
       ) {
         // Use the exact same cached ChatGPT.exe binary as the already-running instance so second-instance IPC matches 100%
         executablePath = runningPrimary.executablePath;
+        codexRestartRequired = needsCodexRestart(executablePath, installedAppx);
         await log("reusing running instance binary for second-instance wake", { executablePath });
       } else {
-        const resolved = resolveCodexApp(profile.paths.appPath);
+        const resolved = resolveCodexApp(profile.paths.appPath, installedAppx);
         executablePath = resolved.executablePath;
 
         if (
@@ -548,7 +551,7 @@ export async function openProfile(
             !isWindowsCodexGuiExecutable(executablePath))
         ) {
           await log("resolving Windows AppX desktop cache", { requested: executablePath });
-          const cached = await ensureWindowsAppxDesktopCache();
+          const cached = await ensureWindowsAppxDesktopCache(installedAppx ?? undefined);
           if (cached) {
             executablePath = cached.cachedExecutablePath;
             await log("using Windows AppX cached binary", { executablePath });
@@ -677,7 +680,7 @@ export async function openProfile(
           );
         }
       }
-      return { pid: runningPrimary.pid, focusedExisting: true };
+      return { pid: runningPrimary.pid, focusedExisting: true, codexRestartRequired };
     }
 
     // Case 2: Fresh launch — wait briefly to ensure the binary did not immediately die (e.g. broken stub/crash)

@@ -414,8 +414,35 @@ export function findWindowsCodexAppxDesktopApp(): WindowsAppxInfo | null {
     // IMPORTANT: Always check app\ChatGPT.exe BEFORE app\Codex.exe!
     // In Microsoft Store OpenAI.Codex packages, app\Codex.exe is a ~20KB windows_update_trampoline stub,
     // whereas app\ChatGPT.exe (~4.4MB) is the real Electron desktop GUI binary.
-    const script =
-      "$packages = @(); foreach ($pattern in 'OpenAI.Codex','OpenAI.ChatGPT','*OpenAI*Codex*','*OpenAI*ChatGPT*') { $packages += Get-AppxPackage -Name $pattern -ErrorAction SilentlyContinue }; $pkg = $packages | Where-Object { $_.Name -notmatch 'PrimaryRuntime' } | Select-Object -First 1; if ($pkg) { [xml]$manifest = Get-Content -Raw (Join-Path $pkg.InstallLocation 'AppxManifest.xml'); $ns = New-Object System.Xml.XmlNamespaceManager($manifest.NameTable); $ns.AddNamespace('f', $manifest.DocumentElement.NamespaceURI); $appId = $manifest.SelectSingleNode('/f:Package/f:Applications/f:Application', $ns).Id; foreach ($name in 'app\\ChatGPT.exe','ChatGPT.exe','app\\Codex.exe','Codex.exe') { $candidate = Join-Path $pkg.InstallLocation $name; if (Test-Path $candidate) { $len = (Get-Item $candidate -ErrorAction SilentlyContinue).Length; if ($name -match '(?i)Codex\\.exe$' -and $len -gt 0 -and $len -lt 200000) { continue }; [PSCustomObject]@{ PackageName = $pkg.Name; PackageFullName = $pkg.PackageFullName; PackageFamilyName = $pkg.PackageFamilyName; ApplicationId = $appId; InstallLocation = $pkg.InstallLocation; ExecutablePath = $candidate } | ConvertTo-Json -Compress; break } } }";
+    const script = String.raw`
+      $packages = Get-AppxPackage | Where-Object {
+        ($_.Name -like '*OpenAI*Codex*' -or $_.Name -like '*OpenAI*ChatGPT*') -and
+        $_.Name -notmatch 'PrimaryRuntime' -and !$_.IsPartiallyStaged
+      } | Sort-Object @{Expression={
+        if ($_.Name -eq 'OpenAI.Codex') {0} elseif ($_.Name -eq 'OpenAI.ChatGPT') {1} else {2}
+      }}, @{Expression={[version]$_.Version};Descending=$true}
+      foreach ($pkg in $packages) {
+        if (!$pkg.InstallLocation) { continue }
+        [xml]$manifest = Get-Content -Raw (Join-Path $pkg.InstallLocation 'AppxManifest.xml') -ErrorAction Stop
+        $ns = New-Object System.Xml.XmlNamespaceManager($manifest.NameTable)
+        $ns.AddNamespace('f', $manifest.DocumentElement.NamespaceURI)
+        $appId = $manifest.SelectSingleNode('/f:Package/f:Applications/f:Application', $ns).Id
+        foreach ($name in 'app\ChatGPT.exe','ChatGPT.exe','app\Codex.exe','Codex.exe') {
+          $candidate = Join-Path $pkg.InstallLocation $name
+          $file = Get-Item -LiteralPath $candidate -ErrorAction SilentlyContinue
+          if (!$file -or $file.Length -lt 204800) { continue }
+          [PSCustomObject]@{
+            PackageName = $pkg.Name
+            PackageFullName = $pkg.PackageFullName
+            PackageFamilyName = $pkg.PackageFamilyName
+            ApplicationId = $appId
+            InstallLocation = $pkg.InstallLocation
+            ExecutablePath = $candidate
+          } | ConvertTo-Json -Compress
+          return
+        }
+      }
+    `;
     const output = execFileSync("powershell.exe", ["-NoProfile", "-Command", script], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "ignore"],
@@ -442,13 +469,25 @@ export function findWindowsCodexAppxDesktopApp(): WindowsAppxInfo | null {
   }
 }
 
-export function resolveCodexApp(preferredPath?: string): ResolvedAppBinary {
+export function needsCodexRestart(executable: string, installed: WindowsAppxInfo | null): boolean {
+  const cached = executable.match(/[\\/]WindowsAppsCache[\\/]([^\\/]+)[\\/]app[\\/]/i)?.[1];
+  if (!installed || !cached) return false;
+  return cached.toLowerCase().startsWith(installed.packageName.toLowerCase() + "_") &&
+    cached.toLowerCase() !== installed.packageFullName.toLowerCase();
+}
+
+export function resolveCodexApp(
+  preferredPath?: string,
+  installedAppx?: WindowsAppxInfo | null
+): ResolvedAppBinary {
   const platform = getRuntimePlatform();
   const home = getRealHomeDir();
   const localAppData = getLocalAppDataDir(home);
 
-  if (preferredPath?.trim()) {
-    const candidate = preferredPath.trim();
+  // Store paths and launcher caches contain a version and expire after an update.
+  const candidate = preferredPath?.trim();
+  const managed = platform === "win32" && candidate && /[\\/]WindowsApps(?:Cache)?[\\/]/i.test(candidate);
+  if (candidate && !managed) {
     const resolved = checkCandidateBinary(candidate, "Codex");
     if (resolved && isWindowsCodexGuiExecutable(resolved.executablePath)) {
       return { ...resolved, source: "preferred" };
@@ -468,7 +507,17 @@ export function resolveCodexApp(preferredPath?: string): ResolvedAppBinary {
   }
 
   if (platform === "win32") {
+    const appx = installedAppx === undefined ? findWindowsCodexAppxDesktopApp() : installedAppx;
+    if (appx) {
+      return {
+        appPath: appx.executablePath,
+        executablePath: appx.executablePath,
+        productName: appx.productName,
+        source: "auto-detected"
+      };
+    }
     const winCandidates = [
+      candidate ?? "",
       path.join(localAppData, "Programs", "ChatGPT", "ChatGPT.exe"),
       path.join(localAppData, "Programs", "Codex", "ChatGPT.exe"),
       path.join(localAppData, "Programs", "Codex", "Codex.exe"),
@@ -483,15 +532,6 @@ export function resolveCodexApp(preferredPath?: string): ResolvedAppBinary {
           source: "auto-detected"
         };
       }
-    }
-    const appx = findWindowsCodexAppxDesktopApp();
-    if (appx) {
-      return {
-        appPath: appx.executablePath,
-        executablePath: appx.executablePath,
-        productName: appx.productName,
-        source: "auto-detected"
-      };
     }
   } else if (platform === "darwin") {
     for (const appBundle of ["/Applications/ChatGPT.app", "/Applications/Codex.app"]) {
