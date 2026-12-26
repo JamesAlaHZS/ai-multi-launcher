@@ -423,20 +423,60 @@ export function findWindowsCodexAppxDesktopApp(): WindowsAppxInfo | null {
       }}, @{Expression={[version]$_.Version};Descending=$true}
       foreach ($pkg in $packages) {
         if (!$pkg.InstallLocation) { continue }
-        [xml]$manifest = Get-Content -Raw (Join-Path $pkg.InstallLocation 'AppxManifest.xml') -ErrorAction Stop
+        $location = $pkg.InstallLocation
+        $fullName = $pkg.PackageFullName
+        # Store updates can be staged while the sandbox service holds the old registration.
+        # Enumerate package names only. Trust the OS for the actual staged path.
+        if ($pkg.Name -eq 'OpenAI.Codex') {
+          try {
+            $parts = $fullName.Split('_')
+            $pattern = $parts[0] + '_*_' + ($parts[2..4] -join '_')
+            $updates = Get-AppxVolume -ErrorAction Stop | Where-Object { !$_.IsOffline } | ForEach-Object {
+              Get-ChildItem -LiteralPath $_.PackageStorePath -Filter $pattern -Directory -Force -ErrorAction SilentlyContinue
+            } | Where-Object {
+              ($_.Name.Split('_')[1] -as [version]) -gt [version]$pkg.Version
+            } | Sort-Object { [version]$_.Name.Split('_')[1] } -Descending
+            if ($updates) {
+              Add-Type -ErrorAction Stop -TypeDefinition @"
+using System.Runtime.InteropServices;
+public static class StagedPackage {
+  [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+  public static extern int GetStagedPackagePathByFullName(string name, ref uint length, System.Text.StringBuilder path);
+}
+"@
+              foreach ($update in $updates) {
+                $buffer = New-Object Text.StringBuilder 1024
+                [uint32]$length = $buffer.Capacity
+                if ([StagedPackage]::GetStagedPackagePathByFullName($update.Name, [ref]$length, $buffer) -ne 0) { continue }
+                $root = $buffer.ToString()
+                if ((Split-Path $root -Leaf) -ne $update.Name) { continue }
+                try {
+                  foreach ($file in 'AppxManifest.xml','app\ChatGPT.exe','app\resources\app.asar') {
+                    $stream = [IO.File]::OpenRead((Join-Path $root $file))
+                    $stream.Dispose()
+                  }
+                } catch { continue }
+                $location = $root
+                $fullName = $update.Name
+                break
+              }
+            }
+          } catch { $location = $pkg.InstallLocation; $fullName = $pkg.PackageFullName }
+        }
+        [xml]$manifest = Get-Content -Raw (Join-Path $location 'AppxManifest.xml') -ErrorAction Stop
         $ns = New-Object System.Xml.XmlNamespaceManager($manifest.NameTable)
         $ns.AddNamespace('f', $manifest.DocumentElement.NamespaceURI)
         $appId = $manifest.SelectSingleNode('/f:Package/f:Applications/f:Application', $ns).Id
         foreach ($name in 'app\ChatGPT.exe','ChatGPT.exe','app\Codex.exe','Codex.exe') {
-          $candidate = Join-Path $pkg.InstallLocation $name
+          $candidate = Join-Path $location $name
           $file = Get-Item -LiteralPath $candidate -ErrorAction SilentlyContinue
           if (!$file -or $file.Length -lt 204800) { continue }
           [PSCustomObject]@{
             PackageName = $pkg.Name
-            PackageFullName = $pkg.PackageFullName
+            PackageFullName = $fullName
             PackageFamilyName = $pkg.PackageFamilyName
             ApplicationId = $appId
-            InstallLocation = $pkg.InstallLocation
+            InstallLocation = $location
             ExecutablePath = $candidate
           } | ConvertTo-Json -Compress
           return
