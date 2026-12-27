@@ -672,7 +672,9 @@ export async function openProfile(
     // Case 1: Waking an already-running instance (e.g. hidden in Windows system tray or behind other windows)
     if (runningPrimary) {
       if (getRuntimePlatform() === "win32") {
-        const focusRes = await focusWindowsProcessWindow(runningPrimary.pid, 4500);
+        const focusRes = await focusWindowsProcessWindow(
+          runningPrimary.pid, 4500, profile.engine === "codex" ? "codex-wake" : "default"
+        );
         await log("focused existing profile window", { ...focusRes });
       }
       await updateProfileLaunchMetadata(profile.id, runningPrimary.pid);
@@ -710,7 +712,9 @@ export async function openProfile(
         );
       }
       if (getRuntimePlatform() === "win32") {
-        const focusRes = await focusWindowsProcessWindow(postCheck.pid, 4500);
+        const focusRes = await focusWindowsProcessWindow(
+          postCheck.pid, 4500, profile.engine === "codex" ? "codex-start" : "default"
+        );
         await log("focused newly detected profile window", { ...focusRes });
       }
       await updateProfileLaunchMetadata(profile.id, postCheck.pid);
@@ -757,7 +761,9 @@ export async function openProfile(
             await log("restored Windows desktop taskbar identity", { ...identityRes });
           }
         }
-        const focusRes = await focusWindowsProcessWindow(spawnedPid, 18000);
+        const focusRes = await focusWindowsProcessWindow(
+          spawnedPid, 18000, profile.engine === "codex" ? "codex-start" : "default"
+        );
         await log("ensured fresh profile window foreground", { ...focusRes });
       };
       if (options.elevatedWorker) {

@@ -42,7 +42,8 @@ export interface FocusWindowResult {
  */
 export async function focusWindowsProcessWindow(
   pid: number,
-  timeoutMs = 5000
+  timeoutMs = 5000,
+  mode: "codex-start" | "codex-wake" | "default" = "default"
 ): Promise<FocusWindowResult> {
   if (getRuntimePlatform() !== "win32" || !pid || pid <= 0) {
     return { focused: false, pid, windowHandle: null, title: "" };
@@ -87,6 +88,8 @@ public static class WindowActivator {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
   [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
 
+  private static readonly bool IsCodex = ${mode !== "default"};
+  private static readonly bool AllowHidden = ${mode !== "codex-start"};
   private const int SW_SHOW = 5;
   private const int SW_RESTORE = 9;
   private const int GWL_STYLE = -16;
@@ -130,6 +133,11 @@ public static class WindowActivator {
       bool hasCaption = (style & WS_CAPTION) != 0;
       bool visible = IsWindowVisible(hWnd);
 
+      // Codex creates a large, captioned Chrome_WidgetWin_0 before its main
+      // window. Never show it, even when it is the only candidate.
+      if (IsCodex && (cls != "Chrome_WidgetWin_1" || isToolWindow ||
+          String.IsNullOrWhiteSpace(title) || (!visible && !AllowHidden))) return true;
+
       RECT rect;
       GetWindowRect(hWnd, out rect);
       int width = Math.Max(0, rect.Right - rect.Left);
@@ -158,10 +166,13 @@ public static class WindowActivator {
 
   public static bool Activate(IntPtr hWnd, int targetPid) {
     if (hWnd == IntPtr.Zero) return false;
+    uint ownerPid;
+    GetWindowThreadProcessId(hWnd, out ownerPid);
+    if (ownerPid != targetPid || (!AllowHidden && !IsWindowVisible(hWnd))) return false;
     AllowSetForegroundWindow(targetPid);
     if (IsIconic(hWnd)) {
       ShowWindow(hWnd, SW_RESTORE);
-    } else if (!IsWindowVisible(hWnd)) {
+    } else if (AllowHidden && !IsWindowVisible(hWnd)) {
       ShowWindow(hWnd, SW_SHOW);
       ShowWindow(hWnd, SW_RESTORE);
     }
@@ -185,8 +196,10 @@ public static class WindowActivator {
       if (targetTid != 0 && targetTid != curTid) {
         attachedTarget = AttachThreadInput(curTid, targetTid, true);
       }
-      SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-      SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
+      uint flags = SWP_NOMOVE | SWP_NOSIZE;
+      if (AllowHidden) flags |= SWP_SHOWWINDOW;
+      SetWindowPos(hWnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+      SetWindowPos(hWnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
       BringWindowToTop(hWnd);
       SetForegroundWindow(hWnd);
     } finally {
@@ -203,6 +216,7 @@ $deadline = [DateTime]::UtcNow.AddSeconds(${waitSeconds})
 $best = $null
 
 do {
+  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }
   $best = [WindowActivator]::FindBestWindow([uint32]$targetPid)
   if (-not $best) {
     Start-Sleep -Milliseconds 150
